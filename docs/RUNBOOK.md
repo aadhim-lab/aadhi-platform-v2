@@ -92,3 +92,5 @@ Routing is local-first: each agent call tries the role's local model; if it is u
 The host has 8 vCPUs, 32 GB RAM and no GPU, so `OLLAMA_MAX_LOADED_MODELS=1` and the container is capped at 26 GB. Expect roughly 5-15 tokens/s on CPU: a large build task can take tens of minutes. Change models with `ASF_LOCAL_MODEL_CODE|REVIEW|GENERAL` and redeploy; set `ASF_LOCAL_MODEL_URL=` (empty) to turn local models off.
 
 Check pulls: Docker Manager → `asf` → logs for `ollama-pull` ("pulls done", or "FAILED <model>").
+
+Measured on this host (8 vCPU, no GPU): qwen3-coder 30B decodes ~6 tokens/s with a 5k-token prompt but ~1 token/s with a 20k-token prompt. Local prompts are therefore capped (`ASF_LOCAL_MODEL_CONTEXT=16384`, `ASF_LOCAL_FILE_BUDGET_CHARS=24000`): correction steps see the flagged files first, and prompts that still do not fit go to the next provider. A GPU host can raise both.

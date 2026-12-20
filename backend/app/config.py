@@ -58,9 +58,9 @@ class Settings(BaseSettings):
     local_model_code: str = "qwen3-coder:30b"  # develop, fix, QA tests
     local_model_review: str = "devstral-small-2:24b"  # independent review / security (different model family)
     local_model_general: str = "qwen3:14b"  # requirement analysis, architecture, documentation
-    local_model_context: int = 32768
+    local_model_context: int = 16384  # CPU decoding slows sharply with long contexts
     local_model_timeout_seconds: int = 3600
-    local_file_budget_chars: int = 60000  # workspace text per prompt when local models are on (fits a 32k context)
+    local_file_budget_chars: int = 24000  # workspace text per prompt when local models are on (~8k tokens)
     local_model_attempts: int = 2  # local tries (second one asks the model to repair its output) before any fallback
 
     # Extra platform fallbacks, tried in this order after the primary platform provider (never for trial orgs)
