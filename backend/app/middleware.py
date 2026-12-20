@@ -26,6 +26,12 @@ class CorrelationAndSecurityHeaders(BaseHTTPMiddleware):
         return response
 
 
+def client_ip(request: Request) -> str:
+    """Client address as seen by the edge proxy (Traefik sets X-Real-Ip and X-Forwarded-For)."""
+    return (request.headers.get("x-real-ip") or request.headers.get("x-forwarded-for", "").split(",")[0].strip()
+            or (request.client.host if request.client else "unknown"))
+
+
 class RateLimit(BaseHTTPMiddleware):
     """Fixed one-minute window per client IP; Redis-backed with an in-process fallback."""
 
@@ -62,8 +68,7 @@ class RateLimit(BaseHTTPMiddleware):
         if not path.startswith("/api/") or path.endswith(("/healthz", "/readyz")):
             return await call_next(request)
         s = get_settings()
-        ip = request.headers.get("x-real-ip") or (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-                                                  or (request.client.host if request.client else "unknown"))
+        ip = client_ip(request)
         is_auth = "/auth/" in path and request.method == "POST"
         limit = s.rate_limit_auth if is_auth else s.rate_limit_api
         n = self._hit(f"{'auth' if is_auth else 'api'}:{ip}")

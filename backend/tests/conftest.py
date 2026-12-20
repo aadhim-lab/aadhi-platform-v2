@@ -7,7 +7,9 @@ os.environ["ASF_BOOTSTRAP_EMAIL"] = "owner@example.com"
 os.environ["ASF_BOOTSTRAP_PASSWORD"] = "OwnerPassw0rd!x"
 os.environ["ASF_ALLOW_SIGNUP"] = "true"
 os.environ["ASF_RATE_LIMIT_AUTH"] = "1000"
+os.environ["ASF_SIGNUP_PER_IP_PER_DAY"] = "100000"
 os.environ["ASF_MODEL_PROVIDER"] = "none"
+os.environ["ASF_ALLOW_PRIVATE_TARGETS"] = "true"  # test stubs listen on 127.0.0.1
 
 import pytest  # noqa: E402
 from alembic.config import Config  # noqa: E402
@@ -39,12 +41,14 @@ def client():
 
 
 def login(client, email="owner@example.com", password="OwnerPassw0rd!x"):
-    r = client.post("/api/v1/auth/login", json={"email": email, "password": password})
+    r = client.post("/api/v1/auth/login", json={"email": email, "password": password,
+                                                   "accept_terms": True})
     assert r.status_code == 200, r.text
     return r.json()["user"]
 
 
 def register(client, org, email, password="TenantPassw0rd!1"):
-    r = client.post("/api/v1/auth/register", json={"organisation": org, "name": "T", "email": email, "password": password})
+    r = client.post("/api/v1/auth/register", json={"organisation": org, "name": "T", "email": email, "password": password,
+                                                   "accept_terms": True})
     assert r.status_code == 201, r.text
     return r.json()["user"]

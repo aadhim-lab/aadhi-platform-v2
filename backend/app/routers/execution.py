@@ -31,6 +31,7 @@ from ..models import (
     WorkflowCheckpoint,
     WorkflowRun,
 )
+from ..netguard import UnsafeTarget, check_url, private_targets_allowed
 from ..security import decrypt_secret
 from ..services import gates, orchestrator, storage
 from ..services.github import GitHub, GitHubError
@@ -90,8 +91,8 @@ def start(project_id: str, p: Principal = Depends(require("workflow.run")), db: 
 @router.post("/pause")
 def pause(project_id: str, p: Principal = Depends(require("workflow.run")), db: Session = Depends(get_db)):
     proj = get_project_for(db, p, project_id)
-    if proj.status != "running":
-        raise HTTPException(409, "Project is not running")
+    if proj.status not in ("running", "blocked"):
+        raise HTTPException(409, "Only a running or blocked project can be paused")
     orchestrator.pause(db, proj)
     audit.record(db, "workflow.paused", resource_type="project", resource_id=proj.id, **p.audit_kwargs())
     db.commit()
@@ -114,6 +115,8 @@ def resume(project_id: str, p: Principal = Depends(require("workflow.run")), db:
 @router.post("/cancel")
 def cancel(project_id: str, p: Principal = Depends(require("workflow.run")), db: Session = Depends(get_db)):
     proj = get_project_for(db, p, project_id)
+    if proj.status in ("delivered", "cancelled"):
+        raise HTTPException(409, f"Project is already {proj.status}")
     orchestrator.cancel(db, proj)
     audit.record(db, "workflow.cancelled", resource_type="project", resource_id=proj.id, **p.audit_kwargs())
     db.commit()
@@ -261,8 +264,10 @@ def evidence(project_id: str, p: Principal = Depends(require("projects.view")), 
 @router.post("/evidence/capture", status_code=202)
 def capture(project_id: str, body: CaptureIn, p: Principal = Depends(require("projects.edit")), db: Session = Depends(get_db)):
     proj = get_project_for(db, p, project_id)
-    if not body.url.startswith(("http://", "https://")):
-        raise HTTPException(422, "URL must be http(s)")
+    try:
+        check_url(body.url, private_targets_allowed(db, p.tenant_id))
+    except UnsafeTarget as e:
+        raise HTTPException(422, str(e)) from e
     if body.phase not in ("baseline", "after", "current"):
         raise HTTPException(422, "phase must be baseline, after or current")
     job = orchestrator.enqueue_job(db, p.tenant_id, "capture", body.model_dump(), proj.id)
@@ -394,8 +399,10 @@ def report_deployment(project_id: str, deployment_id: str, body: DeploymentRepor
     ap = db.get(Approval, dep.approval_id) if dep.approval_id else None
     if not ap or ap.status != "approved":
         raise HTTPException(409, "Deployment has not been approved")
-    if not body.url.startswith(("http://", "https://")):
-        raise HTTPException(422, "URL must be http(s)")
+    try:
+        check_url(body.url, private_targets_allowed(db, p.tenant_id))
+    except UnsafeTarget as e:
+        raise HTTPException(422, str(e)) from e
     dep.url, dep.commit_sha, dep.status = body.url, body.commit_sha, "verifying"
     orchestrator.enqueue_job(db, p.tenant_id, "health_check", {"deployment_id": dep.id, "path": body.health_path}, project_id)
     orchestrator.enqueue_job(db, p.tenant_id, "capture", {"url": body.url, "environment": dep.environment, "phase": "current",

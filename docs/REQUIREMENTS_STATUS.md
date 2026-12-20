@@ -7,7 +7,8 @@ Status against ASF PRD v1.0 / spec v1.1. **Implemented** = working end to end wi
 | A/B Intake | Create project from text, attach files (PDF, text) | Implemented | Uploads up to 25 MB; PDF text extraction |
 | B | Requirement analysis, completeness score, gaps, assumptions, acceptance criteria | Implemented | Deterministic rules engine; LLM enrichment when a model is configured |
 | B | Execution mode recommendation (single agent / agent team / programme) | Implemented | |
-| C | Delivery types: new build, enhancement, defect fix | Implemented | Enhancement adds discovery + impact analysis; defect adds reproduce + fix |
+| C | Delivery types: new build, enhancement, defect fix | Implemented | Enhancement adds discovery + impact analysis; defect adds reproduce + fix. Both require a connected repository |
+| C | Mobile apps (Android, iOS, Flutter, React Native) | Partial | Source code is generated, reviewed and delivered by PR; APK/IPA build, signing and store publishing are not automated |
 | D Planning | Milestones, task DAG, dependencies, estimates, budget | Implemented | |
 | D | Plan approval gate | Implemented | |
 | E Agents | Capability registry (14 agents, 30 capabilities), team formation, versioned agents | Implemented | Orchestrator always assigned |
@@ -24,10 +25,12 @@ Status against ASF PRD v1.0 / spec v1.1. **Implemented** = working end to end wi
 | J Deployment | Deployment records, health verification of a deployed URL | Partial | ASF records and verifies; it does not provision infrastructure |
 | J | Cloud provisioning adapters (AWS, Azure, GCP, OCI, Cloudflare, Hostinger) | Not started | Connections can be stored (encrypted); support status shown honestly in UI |
 | K Security | Auth, MFA, lockout, RBAC, tenant isolation, encryption at rest, redaction, audit | Implemented | See SECURITY.md |
+| K | Public self-service sign-up with trial limits, email verification, abuse and SSRF protection | Implemented | Email verification activates once SMTP is configured |
 | K | SSO (SAML / OIDC), SCIM | Not started | |
 | L Models | Provider-neutral gateway: Anthropic, OpenAI, Ollama, OpenAI-compatible; tenant BYOK; cost tracking | Implemented | |
 | M Admin | Users, roles, organisation, usage & cost, audit log, tenants (platform admin) | Implemented | |
 | M | Billing / invoicing integration | Not started | Usage and cost are recorded |
+| N UX | Public home page, sign-up, email verification, terms and privacy pages, onboarding guide | Implemented | |
 | N UX | Dashboard, projects, 9-tab project workspace, approvals, agents, integrations, admin, settings | Implemented | Navy/gold design system, responsive |
 | N | Notifications (in-app) | Implemented | Email/Slack delivery not started |
 | O Ops | Containers, CI, image publishing, TLS, backups, runbook, health/readiness | Implemented | Single node |

@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from .. import audit
 from ..api_utils import many, to_dict
+from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, require
 from ..models import (
@@ -92,6 +93,11 @@ def create_user(body: UserIn, p: Principal = Depends(require("users.manage")), d
     _check_role_assignable(p, body.role)
     if db.scalars(select(User).where(User.email == body.email.lower())).first():
         raise HTTPException(409, "A user with this email already exists")
+    tenant = db.get(Tenant, p.tenant_id)
+    if tenant and tenant.plan == "trial":
+        limit = get_settings().trial_max_users
+        if db.scalar(select(func.count()).select_from(User).where(User.tenant_id == p.tenant_id)) >= limit:
+            raise HTTPException(403, f"Trial organisations can have up to {limit} users. Contact us to upgrade.")
     pw = _temp_password()
     u = User(tenant_id=p.tenant_id, email=body.email.lower(), name=body.name, role=body.role, password_hash=hash_password(pw))
     db.add(u)

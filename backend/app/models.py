@@ -98,6 +98,7 @@ class User(TenantScoped, Base):
     failed_logins: Mapped[int] = mapped_column(Integer, default=0)
     locked_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     token_version: Mapped[int] = mapped_column(Integer, default=0)
+    email_verified: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
 
 
 class Policy(TenantScoped, Base):

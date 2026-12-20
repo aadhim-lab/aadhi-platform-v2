@@ -2,8 +2,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import jwt
 import pyotp
-from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -13,11 +14,15 @@ from ..api_utils import to_dict
 from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, get_principal
+from ..mailer import send_mail_safely, verification_email
+from ..middleware import client_ip
 from ..models import Tenant, User
 from ..rbac import ROLES, role_permissions
 from ..security import (
     COOKIE_NAME,
     create_access_token,
+    create_purpose_token,
+    decode_purpose_token,
     decrypt_secret,
     encrypt_secret,
     hash_password,
@@ -41,6 +46,16 @@ class RegisterIn(BaseModel):
     name: str = Field(min_length=1, max_length=200)
     email: EmailStr
     password: str = Field(min_length=12, max_length=256)
+    accept_terms: bool = False
+    website: str | None = Field(default=None, max_length=200)  # honeypot: real people never fill this
+
+
+class TokenIn(BaseModel):
+    token: str = Field(min_length=10, max_length=2000)
+
+
+class EmailIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254)
 
 
 class PasswordIn(BaseModel):
@@ -83,6 +98,8 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
             audit.record(db, "auth.login_failed", tenant_id=user.tenant_id, actor_id=user.id, actor_label=user.email, ip=ip)
             db.commit()
         raise HTTPException(401, "Invalid email or password")
+    if not user.email_verified:
+        raise HTTPException(403, "email_not_verified")
     if user.mfa_enabled:
         if not body.otp:
             raise HTTPException(401, "mfa_required")
@@ -99,31 +116,112 @@ def login(body: LoginIn, request: Request, response: Response, db: Session = Dep
     return {"user": user_payload(user, db)}
 
 
+def _signup_quota_exceeded(ip: str) -> bool:
+    """At most N sign-ups per client IP per day (Redis; skipped if Redis is unavailable)."""
+    s = get_settings()
+    try:
+        import redis
+
+        r = redis.Redis.from_url(s.redis_url, socket_timeout=1)
+        key = f"asf:signup:{ip}:{datetime.now(timezone.utc):%Y%m%d}"
+        n = r.incr(key)
+        if n == 1:
+            r.expire(key, 90000)
+        return int(n) > s.signup_per_ip_per_day
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _send_verification(background: BackgroundTasks, u: User) -> None:
+    s = get_settings()
+    link = f"{s.public_url.rstrip('/')}/verify-email?token={create_purpose_token(u.id, 'verify', u.token_version)}"
+    subject, text, html = verification_email(u.name, link)
+    background.add_task(send_mail_safely, u.email, subject, text, html)
+
+
+@router.get("/config")
+def auth_config():
+    """Public: what the sign-in and sign-up pages should offer."""
+    s = get_settings()
+    return {
+        "signup_enabled": s.allow_signup and not (s.signup_email_verification == "required" and not s.smtp_configured),
+        "email_verification": s.verify_signup_email,
+        "trial": {"max_projects": s.trial_max_projects, "monthly_budget_usd": s.trial_monthly_budget_usd,
+                  "max_users": s.trial_max_users},
+    }
+
+
 @router.post("/register", status_code=201)
-def register(body: RegisterIn, request: Request, response: Response, db: Session = Depends(get_db)):
-    if not get_settings().allow_signup:
+def register(body: RegisterIn, request: Request, response: Response, background: BackgroundTasks,
+             db: Session = Depends(get_db)):
+    s = get_settings()
+    if not s.allow_signup:
         raise HTTPException(403, "Self-service sign-up is disabled. Ask an administrator for an invitation.")
+    if s.signup_email_verification == "required" and not s.smtp_configured:
+        raise HTTPException(503, "Sign-up is temporarily unavailable. Please try again later.")
+    if body.website:  # honeypot tripped: answer like a success, create nothing
+        return {"verification_required": True, "email": str(body.email).lower()}
+    if not body.accept_terms:
+        raise HTTPException(422, "Please accept the terms of use to continue")
     try:
         validate_password_strength(body.password)
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
+    ip = client_ip(request)
     if db.scalars(select(User).where(User.email == body.email.lower())).first():
-        raise HTTPException(409, "An account with this email already exists")
+        raise HTTPException(409, "An account with this email already exists. Sign in instead.")
+    if _signup_quota_exceeded(ip):
+        raise HTTPException(429, "Too many sign-ups from this network today. Try again tomorrow.")
     slug = slugify(body.organisation)
     while db.scalars(select(Tenant).where(Tenant.slug == slug)).first():
         slug = f"{slug}-{datetime.now().microsecond % 1000}"
-    t = Tenant(name=body.organisation, slug=slug, plan="trial", monthly_budget_usd=100.0)
+    t = Tenant(name=body.organisation, slug=slug, plan="trial", monthly_budget_usd=s.trial_monthly_budget_usd,
+               max_concurrent_tasks=2, settings={"source": "self_service"})
     db.add(t)
     db.flush()
-    u = User(tenant_id=t.id, email=body.email.lower(), name=body.name, password_hash=hash_password(body.password), role="org_owner")
+    verify = s.verify_signup_email
+    u = User(tenant_id=t.id, email=body.email.lower(), name=body.name, password_hash=hash_password(body.password),
+             role="org_owner", email_verified=not verify)
     db.add(u)
     ensure_policies(db, t.id)
     db.flush()
-    audit.record(db, "tenant.created", tenant_id=t.id, actor_id=u.id, actor_label=u.email,
-                 ip=request.client.host if request.client else "")
+    audit.record(db, "tenant.signed_up", tenant_id=t.id, actor_id=u.id, actor_label=u.email, ip=ip,
+                 data={"verification": verify})
     db.commit()
+    if verify:
+        _send_verification(background, u)
+        return {"verification_required": True, "email": u.email}
     _set_cookie(response, create_access_token(u.id, t.id, u.role, u.token_version))
     return {"user": user_payload(u, db)}
+
+
+@router.post("/verify-email")
+def verify_email(body: TokenIn, request: Request, response: Response, db: Session = Depends(get_db)):
+    try:
+        claims = decode_purpose_token(body.token, "verify")
+    except jwt.ExpiredSignatureError as e:
+        raise HTTPException(400, "This link has expired. Request a new one from the sign-in page.") from e
+    except jwt.PyJWTError as e:
+        raise HTTPException(400, "This link is not valid.") from e
+    u = db.get(User, claims.get("sub"))
+    if not u or not u.is_active or u.token_version != claims.get("ver"):
+        raise HTTPException(400, "This link is not valid.")
+    if not u.email_verified:
+        u.email_verified = True
+        audit.record(db, "auth.email_verified", tenant_id=u.tenant_id, actor_id=u.id, actor_label=u.email, ip=client_ip(request))
+    u.last_login_at = datetime.now(timezone.utc)
+    db.commit()
+    _set_cookie(response, create_access_token(u.id, u.tenant_id, u.role, u.token_version))
+    return {"user": user_payload(u, db)}
+
+
+@router.post("/resend-verification")
+def resend_verification(body: EmailIn, background: BackgroundTasks, db: Session = Depends(get_db)):
+    """Always answers the same way, so it cannot be used to discover which emails have accounts."""
+    u = db.scalars(select(User).where(User.email == body.email.lower())).first()
+    if u and u.is_active and not u.email_verified and get_settings().smtp_configured:
+        _send_verification(background, u)
+    return {"ok": True}
 
 
 @router.post("/logout")

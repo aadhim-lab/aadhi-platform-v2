@@ -77,7 +77,7 @@ _PERSONA = re.compile(r"\b(admin(?:istrator)?s?|customers?|users?|managers?|empl
 
 def _has(text: str, words: list[str]) -> list[str]:
     t = text.lower()
-    return [w for w in words if w in t]
+    return [w for w in words if has_keyword(t, w)]
 
 
 def _sentences(text: str) -> list[str]:
@@ -85,18 +85,40 @@ def _sentences(text: str) -> list[str]:
     return [p.strip(" -•*\t") for p in parts if len(p.strip()) > 8]
 
 
+# Keywords that are deliberately word stems ("integrat" -> integrate/integration); all others match whole words,
+# optionally pluralised, so that e.g. "ai" does not match "email" and "app" does not match "approve".
+_STEMS = {"integrat", "scal", "scalab", "accessib", "99."}
+_KW_CACHE: dict[str, re.Pattern] = {}
+
+
+def has_keyword(text_lower: str, kw: str) -> bool:
+    pat = _KW_CACHE.get(kw)
+    if pat is None:
+        k = kw.strip()
+        tail = "" if k in _STEMS else r"(?:s|es)?(?![a-z0-9])"
+        head = r"(?<![a-z0-9])" if k[:1].isalnum() else ""
+        pat = _KW_CACHE[kw] = re.compile(head + re.escape(k) + tail)
+    return bool(pat.search(text_lower))
+
+
 def detect_domains(text: str) -> list[str]:
-    t = " " + text.lower() + " "
-    return [d for d, kws in DOMAINS.items() if any(k in t for k in kws)]
+    t = text.lower()
+    return [d for d, kws in DOMAINS.items() if any(has_keyword(t, k) for k in kws)]
 
 
 def required_capabilities(text: str, kind: str) -> list[str]:
-    t = " " + text.lower() + " "
+    t = text.lower()
     caps = {"business_analysis", "requirement_analysis", "solution_architecture", "code_review", "qa_engineering",
             "security_engineering", "technical_writing", "project_management", "release_validation"}
     for cap, kws in CAPABILITY_TRIGGERS.items():
-        if any(k in t for k in kws):
+        if any(has_keyword(t, k) for k in kws):
             caps.add(cap)
+    if caps & {"frontend_development", "mobile_development"}:
+        caps.add("ui_ux_design")
+        static_site = any(has_keyword(t, k) for k in ("static", "landing page", "brochure")) and not any(
+            has_keyword(t, k) for k in ("login", "account", "database", "booking", "order", "payment", "user"))
+        if not static_site:  # an interactive app needs a backend to store its data
+            caps.update({"backend_development", "database_development"})
     if kind in ("enhancement", "defect"):
         caps.update({"backend_development", "code_review"})
     if not caps & {"frontend_development", "backend_development", "mobile_development", "desktop_development"}:

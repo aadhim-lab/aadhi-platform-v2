@@ -69,7 +69,7 @@ function ProjectView() {
         {can("projects.edit") && btn(["draft", "analysed", "planned", "approved"].includes(p.status), "/analyse", p.status === "draft" ? "Analyse" : "Re-analyse", Wand2)}
         {can("projects.edit") && btn(["analysed", "planned"].includes(p.status), "/plan", p.status === "planned" ? "Re-plan" : "Plan & form team", ClipboardList, p.status === "analysed" ? "primary" : "")}
         {can("workflow.run") && btn(p.status === "approved", "/start", "Start execution", Play, "primary")}
-        {can("workflow.run") && btn(p.status === "running", "/pause", "Pause", Pause)}
+        {can("workflow.run") && btn(["running", "blocked"].includes(p.status), "/pause", "Pause", Pause)}
         {can("workflow.run") && btn(["paused", "blocked"].includes(p.status), "/resume", "Resume", RotateCcw, "primary")}
         {can("workflow.run") && btn(["running", "paused", "blocked", "approved"].includes(p.status), "/cancel", "Cancel", Square, "danger")}
       </div>

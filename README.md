@@ -17,6 +17,26 @@ Production: **https://intelliaadhi.io**
 | Source control | GitHub REST (repo discovery, `asf/*` branches, pull requests, check status) |
 | Edge | Traefik with Let's Encrypt TLS |
 
+## Who can use it
+
+- **Public sign-up:** anyone can create a free trial organisation at `/signup` (up to 3 projects and 5 members). Trial organisations bring their own AI model key, so model usage is billed by their provider, not the platform.
+- **Managed organisations:** the platform owner creates organisations under Administration → Tenants and sends the owner a one-time password. These can use the platform's default model key and private network targets.
+- **Team members:** an organisation owner adds people under Administration → Users and chooses their role.
+
+The public home page (`/`) explains what ASF does, how it works, who it is for, and answers common questions. Terms of use and the privacy notice are at `/terms` and `/privacy`.
+
+## What it can deliver
+
+| Request | What ASF plans and does |
+|---|---|
+| New web product | Requirements, architecture, UX wireframes, database, API, web app, review → fix loop, QA, security, deployment manifests, docs, release package |
+| Android / iOS app | Adds the Mobile Developer agent (Kotlin, Flutter or React Native source). Compiling, store signing and publishing are done by your pipeline |
+| AI, payments, integrations | Adds AI, payment (hosted checkout, no card storage) and integration tasks when the requirement asks for them |
+| API-only service | Backend, database and API without UI tasks |
+| Enhancement | Needs a connected GitHub repository: discovery of the existing code, impact analysis, change, PR to an `asf/*` branch |
+| Defect fix | Needs a connected repository: reproduce, root cause, minimal fix, review, PR |
+| Requirement documents | Upload PDF, DOCX, PPTX, XLSX, TXT or Markdown; text is extracted and analysed |
+
 ## Run locally
 
 ```bash
@@ -36,15 +56,33 @@ cd ../frontend && npm ci && npm run dev  # web on :3000
 ## Tests
 
 ```bash
-cd backend && pytest        # security, tenancy, RBAC, MFA, full delivery flow, lease recovery
+cd backend && pytest        # 53 tests
 cd frontend && npx tsc --noEmit && npm run build
 ```
+
+The backend suite covers security, tenancy, RBAC, MFA, sign-up, trial limits, SSRF protection, and a turnaround matrix that runs every delivery type end to end. The matrix uses two stand-ins, both reached over real HTTP through the production adapters:
+
+- a deterministic model stub, in place of the AI model;
+- an in-memory GitHub REST fake, in place of GitHub.
+
+The matrix covers:
+
+- a web portal;
+- an Android/iOS Flutter app;
+- AI with payments and integrations;
+- an API-only service;
+- an enhancement and a defect fix on a GitHub repository, with a PR to an `asf/*` branch while the protected branch stays untouched;
+- uploaded TXT, Markdown and DOCX requirements;
+- vague and programme-sized requirements;
+- scope rejection and re-planning;
+- pause, resume, retry and cancel;
+- deployment approval with a health check and rollback.
 
 CI (`.github/workflows/ci.yml`) runs lint, tests, type checks and builds, then publishes images to `ghcr.io/aadhim-lab/aadhi-platform-v2/{api,worker,web}`.
 
 ## After first login
 
-1. Change the bootstrap password and turn on MFA (Settings).
+1. Change the bootstrap password and turn on MFA (Settings). New organisations see a "Getting started" guide on their dashboard.
 2. Integrations → AI model providers: add a model API key (Anthropic recommended). Without one, agent tasks stop with a clear "no model configured" message; nothing is simulated.
 3. Integrations → GitHub: add a fine-grained token with Contents and Pull requests read/write on the repositories ASF may touch.
 

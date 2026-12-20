@@ -1,6 +1,7 @@
 """Background jobs: browser evidence capture, GitHub publication and deployment health checks."""
 from __future__ import annotations
 
+import logging
 import re
 import time
 from datetime import datetime, timedelta, timezone
@@ -26,10 +27,12 @@ from ..models import (
     TestRun,
     VisualEvidence,
 )
+from ..netguard import UnsafeTarget, check_url, host_is_public, private_targets_allowed
 from ..security import decrypt_secret
 from . import storage
 from .github import GitHub, GitHubError
 
+log = logging.getLogger("asf.jobs")
 VIEWPORTS = {"desktop": (1440, 900), "tablet": (834, 1112), "mobile": (390, 844)}
 
 
@@ -52,6 +55,8 @@ def capture(db: Session, job: BackgroundJob) -> dict:
         url = p["url"]
         if not re.match(r"^https?://", url):
             raise ValueError("Only http(s) URLs can be captured")
+        allow_private = private_targets_allowed(db, project.tenant_id)
+        check_url(url, allow_private)
         route, env = p.get("route", "/"), p.get("environment", "preview")
     viewports = p.get("viewports") or list(VIEWPORTS)
     captured = []
@@ -64,6 +69,8 @@ def capture(db: Session, job: BackgroundJob) -> dict:
                 ctx = browser.new_context(viewport={"width": w, "height": h}, java_script_enabled=not p.get("workspace_file"),
                                           offline=bool(p.get("workspace_file")))
                 page = ctx.new_page()
+                if not p.get("workspace_file") and not allow_private:
+                    _guard_page(page)
                 resp = page.goto(url, wait_until="networkidle", timeout=45000)
                 status_code = resp.status if resp else 0
                 png = page.screenshot(full_page=True)
@@ -85,6 +92,24 @@ def capture(db: Session, job: BackgroundJob) -> dict:
     db.add(UsageRecord(tenant_id=project.tenant_id, project_id=project.id, kind="browser_seconds",
                        quantity=round(time.monotonic() - t0, 1), unit="seconds", cost_usd=0.0, meta={"job": job.id}))
     return {"artifacts": captured}
+
+
+def _guard_page(page) -> None:
+    """Abort any browser request (redirects, sub-resources) that targets a non-public address."""
+    from urllib.parse import urlsplit
+
+    cache: dict[str, bool] = {}
+
+    def handle(route):
+        u = urlsplit(route.request.url)
+        if u.scheme in ("data", "blob", "about"):
+            return route.continue_()
+        host = u.hostname or ""
+        if host not in cache:
+            cache[host] = u.scheme in ("http", "https") and host_is_public(host)
+        return route.continue_() if cache[host] else route.abort("blockedbyclient")
+
+    page.route("**/*", handle)
 
 
 def _pr_body(db: Session, project: Project, rec: ReleaseRecord, files: list[str]) -> str:
@@ -183,10 +208,17 @@ def health_check(db: Session, job: BackgroundJob) -> dict:
     url = dep.url.rstrip("/") + job.payload.get("path", "/")
     checks = []
     ok = True
+    try:
+        check_url(url, private_targets_allowed(db, dep.tenant_id))
+    except UnsafeTarget as e:
+        dep.health = {"url": url, "checks": [{"error": str(e)}], "healthy": False,
+                      "checked_at": datetime.now(timezone.utc).isoformat()}
+        dep.status = "failed"
+        return dep.health
     for attempt in range(3):
         t0 = time.monotonic()
         try:
-            r = httpx.get(url, timeout=15, follow_redirects=True)
+            r = httpx.get(url, timeout=15, follow_redirects=False)  # redirects are not followed (could point inward)
             checks.append({"attempt": attempt + 1, "status": r.status_code, "ms": int((time.monotonic() - t0) * 1000)})
             ok = 200 <= r.status_code < 400
         except httpx.HTTPError as e:
@@ -207,6 +239,17 @@ def health_check(db: Session, job: BackgroundJob) -> dict:
 HANDLERS = {"capture": capture, "publish": publish, "health_check": health_check}
 
 
+def _friendly_error(e: Exception) -> str:
+    """One readable line for the UI; full details stay in the worker log."""
+    msg = str(e)
+    if "Executable doesn't exist" in msg or "playwright install" in msg or isinstance(e, ModuleNotFoundError):
+        return "Screenshot browser is not available on this worker."
+    if isinstance(e, UnsafeTarget):
+        return f"Blocked: {msg}"
+    first = (msg.strip().splitlines() or [""])[0]
+    return audit.redact(f"{type(e).__name__}: {first}")[:300]
+
+
 def run(db: Session, job: BackgroundJob) -> None:
     try:
         job.result = HANDLERS[job.kind](db, job) or {}
@@ -222,9 +265,10 @@ def run(db: Session, job: BackgroundJob) -> None:
         else:
             job.status = "failed"
     except Exception as e:  # noqa: BLE001
+        log.warning("job.failed", extra={"job": job.id, "kind": job.kind, "error": audit.redact(str(e))[:2000]})
         db.rollback()
         job = db.get(BackgroundJob, job.id)
-        job.error = audit.redact(f"{type(e).__name__}: {e}")[:2000]
+        job.error = _friendly_error(e)
         job.status = "queued" if job.attempts < job.max_attempts and job.kind != "publish" else "failed"
         job.run_after = datetime.now(timezone.utc) + timedelta(seconds=30 * job.attempts)
     job.lease_until = None

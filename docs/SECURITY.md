@@ -14,6 +14,8 @@
 | Generated code | Never executed on the host. Static analysis only: syntax parse, secret scan, SAST rules, dependency review |
 | Source control | ASF writes only to `asf/*` branches and opens pull requests; protected branches are never written directly |
 | Governance | Approval gates for plan, release and production; release gates require recorded evidence; full audit trail |
+| Public sign-up | Trial organisations with project/member caps, own model key only, per-IP daily sign-up limit, honeypot, optional email verification (single-purpose signed links that can never act as a session) |
+| SSRF | URLs that users supply (health checks, screenshots, custom model endpoints) must resolve to public addresses for trial organisations. Health checks don't follow redirects, and the browser aborts sub-requests to private, loopback, link-local or metadata addresses |
 | Idempotency | `Idempotency-Key` honoured on project creation |
 | Containers | Non-root users (uid 10001); no host ports published; per-project network; log rotation |
 | Supply chain | CI runs `pip-audit` and Trivy image scans (reported, non-blocking for now) |
@@ -29,6 +31,8 @@
 | Information disclosure | Model key leaked in logs | Encryption at rest, redaction, keys never serialised |
 | Denial of service | Runaway agent loops | Budgets per project, max attempts, max correction cycles, lease timeouts |
 | Elevation of privilege | Read-only user starts execution | Permission checks per route, tests cover it |
+| Server-side request forgery | Trial user points a "health check" at `http://169.254.169.254` or the database | Address resolution check, no redirect following, browser request interception |
+| Sign-up abuse | Scripted mass registrations | Per-IP daily limit, honeypot, auth rate limit, email verification when SMTP is configured |
 | Prompt injection | Requirement text instructs agent to exfiltrate secrets | Agents have no credentials in prompts; output goes through scanners and human review before merge |
 
 ## Known gaps (tracked)

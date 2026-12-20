@@ -21,6 +21,24 @@ class Settings(BaseSettings):
     access_token_minutes: int = 60 * 8
     cookie_secure: bool = False
     allow_signup: bool = False
+    # Self-service sign-up. "auto" verifies email whenever SMTP is configured; "required" refuses sign-up without SMTP.
+    signup_email_verification: str = "auto"  # auto | required | off
+    signup_per_ip_per_day: int = 5
+    trial_max_projects: int = 3
+    trial_monthly_budget_usd: float = 25.0
+    trial_max_users: int = 5
+
+    # Allow user-supplied URLs (health checks, screenshots, custom model endpoints) to reach private networks
+    # for every organisation. When false, only platform-managed (non-trial) organisations may do so.
+    allow_private_targets: bool = False
+
+    # Outbound email (verification, password reset). Any SMTP provider works.
+    smtp_host: str = ""
+    smtp_port: int = 587
+    smtp_username: str = ""
+    smtp_password: str = ""
+    smtp_from: str = ""
+    smtp_starttls: bool = True
     cors_origins: str = ""
 
     # Bootstrap platform owner (only used when no users exist)
@@ -45,6 +63,15 @@ class Settings(BaseSettings):
     # Rate limits (requests per minute per IP)
     rate_limit_auth: int = 20
     rate_limit_api: int = 600
+
+    @property
+    def smtp_configured(self) -> bool:
+        return bool(self.smtp_host and self.smtp_from)
+
+    @property
+    def verify_signup_email(self) -> bool:
+        mode = self.signup_email_verification
+        return mode == "required" or (mode == "auto" and self.smtp_configured)
 
     @property
     def is_production(self) -> bool:

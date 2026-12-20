@@ -26,7 +26,23 @@ export default function Dashboard() {
         {k.pending_approvals > 0 && <Link className="btn" href="/approvals"><ShieldAlert size={16} /> {k.pending_approvals} awaiting approval</Link>}
         {can("projects.create") && <Link className="btn primary" href="/projects/new"><Plus size={16} /> New requirement</Link>}
       </div>
-      <div className="grid g4" style={{ marginBottom: 16 }}>
+      {k.total_projects === 0 && (
+        <Card title="Getting started" icon={<Rocket size={16} />}>
+          <div className="grid g4">
+            {[
+              ["1. Add your AI model key", "Agents need a model to build. Anthropic is recommended.", "/integrations"],
+              ["2. Connect GitHub", "A fine-grained token limited to the repositories ASF may use.", "/integrations"],
+              ["3. Invite your team", "Add colleagues and choose their roles.", "/admin"],
+              ["4. Submit a requirement", "Describe what you need; ASF analyses and plans it for your approval.", "/projects/new"],
+            ].map(([t, d, href]) => (
+              <Link key={t} href={href} className="card" style={{ color: "inherit", boxShadow: "none" }}>
+                <b>{t}</b><div className="small muted" style={{ marginTop: 6 }}>{d}</div>
+              </Link>
+            ))}
+          </div>
+        </Card>
+      )}
+      <div className="grid g4" style={{ marginBottom: 16, marginTop: k.total_projects === 0 ? 16 : 0 }}>
         {tiles.map((t) => (
           <div key={t.l} className="card kpi">
             <div className="ic" style={{ background: `${t.c}22`, color: t.c }}><t.icon size={22} /></div>

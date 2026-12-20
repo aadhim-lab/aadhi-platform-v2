@@ -4,7 +4,6 @@ from datetime import datetime, timedelta, timezone
 
 from sqlalchemy import select
 
-from app.config import get_settings
 from app.db import SessionLocal
 from app.models import Defect, Project, ReleaseRecord, Task
 from app.services import orchestrator
@@ -50,12 +49,13 @@ def test_without_model_tasks_block_with_clear_reason(client):
 
 def test_scenario_a_end_to_end(client, monkeypatch):
     srv, url = stub_model.start()
-    s = get_settings()
-    monkeypatch.setattr(s, "model_provider", "openai_compatible")
-    monkeypatch.setattr(s, "model_name", "stub")
-    monkeypatch.setattr(s, "model_base_url", url)
     try:
         pid = _setup_project(client, "Flow Org", "flow@example.com")
+        # the organisation brings its own model (BYOK), as a self-service trial organisation must
+        r = client.post("/api/v1/integrations/models", json={"provider": "openai_compatible", "model": "stub", "base_url": url})
+        assert r.status_code == 201, r.text
+        t = client.post(f"/api/v1/integrations/models/{r.json()['id']}/test").json()
+        assert t["ok"] is True, t
         assert client.post(f"/api/v1/projects/{pid}/start").status_code == 200
         drain()
         proj = client.get(f"/api/v1/projects/{pid}").json()

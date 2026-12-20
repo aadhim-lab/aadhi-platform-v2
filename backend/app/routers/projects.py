@@ -30,6 +30,7 @@ from ..models import (
     Repository,
     Task,
     TaskDependency,
+    Tenant,
     UsageRecord,
 )
 from ..services import planner, requirements, storage
@@ -116,6 +117,12 @@ def create_project(body: ProjectIn, p: Principal = Depends(require("projects.cre
     if body.delivery_policy != "pr_first" and not p.can("tenant.manage"):
         raise HTTPException(403, "Only organisation administrators may select direct push policies")
     _validate_repo(db, p, body.repository_id)
+    tenant = db.get(Tenant, p.tenant_id)
+    if tenant and tenant.plan == "trial":
+        limit = get_settings().trial_max_projects
+        n = db.scalar(select(func.count()).select_from(Project).where(Project.tenant_id == p.tenant_id))
+        if n >= limit:
+            raise HTTPException(403, f"Trial organisations can have up to {limit} projects. Contact us to upgrade.")
     proj = Project(tenant_id=p.tenant_id, name=body.name, kind=body.kind, objective=body.requirement[:5000],
                    budget_usd=body.budget_usd, delivery_policy=body.delivery_policy, target_branch=body.target_branch,
                    repository_id=body.repository_id, created_by=p.user.id, status="draft")
@@ -290,6 +297,10 @@ def plan(project_id: str, p: Principal = Depends(require("projects.edit")), db: 
     proj = get_project_for(db, p, project_id)
     if proj.status not in ("analysed", "planned", "approved"):
         raise HTTPException(409, "Analyse the requirement before planning (and pause any execution)")
+    if proj.kind in ("enhancement", "defect") and not proj.repository_id:
+        what = "an enhancement" if proj.kind == "enhancement" else "a defect fix"
+        raise HTTPException(409, f"Planning {what} needs the existing code. Connect GitHub under Integrations, "
+                                 "then select the repository on this project.")
     result = planner.materialise_plan(db, proj)
     a = proj.analysis or {}
     comp = a.get("completeness", {})
@@ -342,7 +353,8 @@ def add_criterion(project_id: str, body: CriterionIn, p: Principal = Depends(req
 
 @router.get("/{project_id}/team")
 def team(project_id: str, p: Principal = Depends(require("projects.view")), db: Session = Depends(get_db)):
-    get_project_for(db, p, project_id)
+    proj = get_project_for(db, p, project_id)
+    coordinating = {"running": "working", "delivered": "done", "release_blocked": "done", "blocked": "blocked"}
     out = []
     for a in db.scalars(select(AgentAssignment).where(AgentAssignment.project_id == project_id)):
         agent = db.get(Agent, a.agent_id)
@@ -352,8 +364,10 @@ def team(project_id: str, p: Principal = Depends(require("projects.view")), db: 
             "agent": {"id": agent.id, "key": agent.key, "name": agent.name, "color": agent.color,
                       "description": agent.description},
             "tasks": [{"id": t.id, "key": t.key, "title": t.title, "status": t.status} for t in tasks],
-            "state": "working" if running else ("done" if tasks and all(t.status == "done" for t in tasks) else
-                                                ("blocked" if any(t.status == "blocked" for t in tasks) else "waiting")),
+            # agents without tasks of their own (the orchestrator) follow the project's state
+            "state": (coordinating.get(proj.status, "waiting") if not tasks else
+                      "working" if running else ("done" if all(t.status == "done" for t in tasks) else
+                                                 ("blocked" if any(t.status == "blocked" for t in tasks) else "waiting"))),
             "cost_usd": round(sum(t.cost_usd for t in tasks), 4),
         }))
     return out

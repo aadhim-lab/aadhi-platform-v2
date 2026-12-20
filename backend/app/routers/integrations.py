@@ -11,7 +11,8 @@ from .. import audit
 from ..api_utils import many, to_dict
 from ..db import get_db
 from ..deps import Principal, require
-from ..models import CloudConnection, ModelProvider, Repository, RepositoryConnection
+from ..models import CloudConnection, ModelProvider, Repository, RepositoryConnection, Tenant
+from ..netguard import UnsafeTarget, check_url, private_targets_allowed
 from ..security import decrypt_secret, encrypt_secret, mask
 from ..services.github import GitHub, GitHubError
 from ..services.model_gateway import (
@@ -132,10 +133,13 @@ def models(p: Principal = Depends(require("projects.view")), db: Session = Depen
 
     s = get_settings()
     rows = db.scalars(select(ModelProvider).where(ModelProvider.tenant_id == p.tenant_id)).all()
+    tenant = db.get(Tenant, p.tenant_id)
+    platform_ok = s.model_provider != "none" and not (tenant and tenant.plan == "trial")
     return {
         "tenant": [to_dict(m, extra={"api_key": mask(decrypt_secret(m.api_key_enc)) if m.api_key_enc else ""}) for m in rows],
         "platform_default": {"provider": s.model_provider, "model": s.model_name or DEFAULT_MODELS.get(s.model_provider, "")}
-        if s.model_provider != "none" else None,
+        if platform_ok else None,
+        "byok_required": bool(tenant and tenant.plan == "trial"),
     }
 
 
@@ -148,6 +152,11 @@ def set_model(body: ModelProviderIn, p: Principal = Depends(require("agents.mana
             raise HTTPException(422, "An API key is required for this provider")
     if body.provider in ("ollama", "openai_compatible") and not body.base_url:
         raise HTTPException(422, "A base URL is required for this provider")
+    if body.base_url:
+        try:
+            check_url(body.base_url, private_targets_allowed(db, p.tenant_id))
+        except UnsafeTarget as e:
+            raise HTTPException(422, f"Model endpoint not allowed: {e}") from e
     for m in db.scalars(select(ModelProvider).where(ModelProvider.tenant_id == p.tenant_id)):
         m.is_default = False
     mp = db.scalars(select(ModelProvider).where(ModelProvider.tenant_id == p.tenant_id,
@@ -172,10 +181,12 @@ def test_model(provider_id: str, p: Principal = Depends(require("agents.manage")
         raise HTTPException(404, "Provider not found")
     cfg = ProviderConfig(mp.provider, mp.model, decrypt_secret(mp.api_key_enc), mp.base_url, "tenant")
     try:
+        if mp.base_url:
+            check_url(mp.base_url, private_targets_allowed(db, p.tenant_id))
         out = test_provider(cfg)
         mp.status = "verified"
         result = {"ok": True, "model": out.model, "latency_ms": out.latency_ms}
-    except ModelError as e:
+    except (ModelError, UnsafeTarget) as e:
         mp.status = "failed"
         result = {"ok": False, "error": str(e)}
     mp.last_checked_at = datetime.now(timezone.utc)

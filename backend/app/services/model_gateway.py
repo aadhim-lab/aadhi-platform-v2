@@ -17,7 +17,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
-from ..models import ModelProvider
+from ..models import ModelProvider, Tenant
 from ..security import decrypt_secret
 
 # USD per 1M tokens (input, output). Used for metering estimates; reconcile with provider invoices.
@@ -64,9 +64,19 @@ def resolve_provider(db: Session | None, tenant_id: str | None) -> ProviderConfi
             select(ModelProvider).where(ModelProvider.tenant_id == tenant_id, ModelProvider.is_default.is_(True))
         ).first()
         if mp:
+            if mp.base_url:
+                from ..netguard import UnsafeTarget, check_url, private_targets_allowed
+
+                try:
+                    check_url(mp.base_url, private_targets_allowed(db, tenant_id))
+                except UnsafeTarget as e:
+                    raise ModelUnavailable(f"Model endpoint not allowed: {e}") from e
             return ProviderConfig(mp.provider, mp.model, decrypt_secret(mp.api_key_enc), mp.base_url, "tenant")
     s = get_settings()
     if s.model_provider and s.model_provider != "none":
+        tenant = db.get(Tenant, tenant_id) if db is not None and tenant_id else None
+        if tenant is not None and tenant.plan == "trial":
+            raise ModelUnavailable("Trial organisations use their own model key. Add one under Integrations → AI model providers.")
         return ProviderConfig(
             s.model_provider, s.model_name or DEFAULT_MODELS.get(s.model_provider, ""), s.model_api_key,
             s.model_base_url, "platform",

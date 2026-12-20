@@ -56,6 +56,17 @@ def create_access_token(user_id: str, tenant_id: str, role: str, token_version: 
     return jwt.encode(payload, s.secret_key, algorithm=ALGO)
 
 
+def create_purpose_token(user_id: str, purpose: str, token_version: int, hours: int = 48) -> str:
+    """Single-purpose signed token (e.g. email verification). Uses its own issuer, so it can never act as a session."""
+    now = datetime.now(timezone.utc)
+    payload = {"sub": user_id, "ver": token_version, "iat": now, "exp": now + timedelta(hours=hours), "iss": f"asf:{purpose}"}
+    return jwt.encode(payload, get_settings().secret_key, algorithm=ALGO)
+
+
+def decode_purpose_token(token: str, purpose: str) -> dict:
+    return jwt.decode(token, get_settings().secret_key, algorithms=[ALGO], issuer=f"asf:{purpose}")
+
+
 def decode_access_token(token: str) -> dict:
     return jwt.decode(token, get_settings().secret_key, algorithms=[ALGO], issuer="asf")
 

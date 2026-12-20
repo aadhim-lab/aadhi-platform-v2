@@ -12,6 +12,23 @@
 
 All secrets are passed as environment variables to the Docker Manager project (see `.env.example`). Nothing secret is stored in the repository. Rotating `ASF_SECRET_KEY` signs everyone out. **Never rotate `ASF_ENCRYPTION_KEY` without re-encrypting stored credentials**: integrations would have to be re-entered.
 
+## Public sign-up and email
+
+- `ASF_ALLOW_SIGNUP=true` opens `/signup`. Each sign-up creates a **trial** organisation:
+  - 3 projects and 5 members (`ASF_TRIAL_MAX_PROJECTS`, `ASF_TRIAL_MAX_USERS`);
+  - its own model key only;
+  - no private-network targets.
+- Abuse controls:
+  - 5 sign-ups per IP per day (`ASF_SIGNUP_PER_IP_PER_DAY`);
+  - a honeypot field;
+  - the general auth rate limit.
+- Email verification follows `ASF_SIGNUP_EMAIL_VERIFICATION`:
+  - `auto` (default) verifies when SMTP is configured, and signs users in straight away when it isn't;
+  - `required` refuses sign-up until SMTP works;
+  - `off` never verifies.
+- SMTP: set `ASF_SMTP_HOST`, `ASF_SMTP_PORT` (587 STARTTLS or 465 TLS), `ASF_SMTP_USERNAME`, `ASF_SMTP_PASSWORD` and `ASF_SMTP_FROM`, then update the `asf` project. The From domain needs SPF/DKIM records at the mail provider. `intelliaadhi.io` currently publishes `v=spf1 -all` and a null MX, so it must be changed before sending as `@intelliaadhi.io`.
+- To upgrade a trial organisation, a platform owner sets its plan in Administration → Tenants (or `update tenants set plan='enterprise' where slug='...'`).
+
 ## Deploy / upgrade
 
 1. Merge to the branch the image tag tracks; CI builds and pushes `api`, `worker`, `web` images (tags: branch name, `sha-<commit>`, `latest` on main).
