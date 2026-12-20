@@ -1,5 +1,5 @@
 "use client";
-import {
+import { Archive,
   Bot, CheckSquare, ClipboardList, Code2, FileSearch, GitBranch, Image as ImageIcon, Package, Pause, Play, Plus, RotateCcw,
   ShieldCheck, Square, Terminal, Wand2,
 } from "lucide-react";
@@ -73,6 +73,7 @@ function ProjectView() {
         {can("workflow.run") && btn(["running", "blocked"].includes(p.status), "/pause", "Pause", Pause)}
         {can("workflow.run") && btn(["paused", "blocked"].includes(p.status), "/resume", "Resume", RotateCcw, "primary")}
         {can("workflow.run") && btn(["running", "paused", "blocked", "approved"].includes(p.status), "/cancel", "Cancel", Square, "danger")}
+        {can("projects.edit") && btn(["draft", "analysed", "planned", "cancelled", "delivered", "release_blocked"].includes(p.status), "/archive", "Archive", Archive)}
       </div>
       <ErrorBox error={err} />
       <div className="card" style={{ marginBottom: 18, display: "flex", alignItems: "center", gap: 20, flexWrap: "wrap" }}>

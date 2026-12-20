@@ -97,6 +97,8 @@ def list_projects(status: str | None = None, q: str | None = None, p: Principal 
     stmt = select(Project).where(Project.tenant_id == p.tenant_id)
     if status:
         stmt = stmt.where(Project.status == status)
+    else:
+        stmt = stmt.where(Project.status != "archived")
     if q:
         stmt = stmt.where(Project.name.ilike(f"%{q[:100]}%"))
     return [project_summary(db, x) for x in db.scalars(stmt.order_by(Project.updated_at.desc()).limit(200))]
@@ -120,7 +122,8 @@ def create_project(body: ProjectIn, p: Principal = Depends(require("projects.cre
     tenant = db.get(Tenant, p.tenant_id)
     if tenant and tenant.plan == "trial":
         limit = get_settings().trial_max_projects
-        n = db.scalar(select(func.count()).select_from(Project).where(Project.tenant_id == p.tenant_id))
+        n = db.scalar(select(func.count()).select_from(Project).where(Project.tenant_id == p.tenant_id,
+                                                                      Project.status != "archived"))
         if n >= limit:
             raise HTTPException(403, f"Trial organisations can have up to {limit} projects. Contact us to upgrade.")
     proj = Project(tenant_id=p.tenant_id, name=body.name, kind=body.kind, objective=body.requirement[:5000],
@@ -251,6 +254,23 @@ def _scope_changed(db: Session, proj: Project, p: Principal) -> None:
 
 
 # --------------------------------------------------------------------------------------- analysis & planning
+ARCHIVABLE = ("draft", "analysed", "planned", "cancelled", "delivered", "release_blocked")
+
+
+@router.post("/{project_id}/archive")
+def archive(project_id: str, p: Principal = Depends(require("projects.edit")), db: Session = Depends(get_db)):
+    """Hide a finished or abandoned project. Its records, artifacts and audit trail are kept."""
+    proj = get_project_for(db, p, project_id)
+    if proj.status not in ARCHIVABLE:
+        raise HTTPException(409, "Only draft, planned, cancelled or finished projects can be archived. Cancel it first.")
+    db.execute(Approval.__table__.update().where(Approval.project_id == proj.id, Approval.status == "pending")
+               .values(status="superseded"))
+    proj.status = "archived"
+    audit.record(db, "project.archived", resource_type="project", resource_id=proj.id, **p.audit_kwargs())
+    db.commit()
+    return project_summary(db, proj)
+
+
 @router.post("/{project_id}/analyse")
 def analyse(project_id: str, p: Principal = Depends(require("projects.edit")), db: Session = Depends(get_db)):
     """Instant rule-based analysis; a model refinement runs in the background when a model is available."""

@@ -364,3 +364,16 @@ def test_capability_detection_uses_whole_words(text, present, absent):
     caps = set(required_capabilities(text, "new_product"))
     assert present <= caps, present - caps
     assert not (absent & caps), absent & caps
+
+
+def test_archive_frees_a_trial_project_slot(client, stubs, monkeypatch):
+    from app.config import get_settings
+
+    monkeypatch.setattr(get_settings(), "trial_max_projects", 1)
+    register(client, "Archive Org", "archive@example.com")
+    pid = client.post("/api/v1/projects", json={"name": "First", "requirement": SCENARIOS[0].values[1]}).json()["id"]
+    assert client.post("/api/v1/projects", json={"name": "Second", "requirement": "x" * 40}).status_code == 403
+    assert client.post(f"/api/v1/projects/{pid}/archive").status_code == 200
+    assert all(x["id"] != pid for x in client.get("/api/v1/projects").json())
+    assert [x["id"] for x in client.get("/api/v1/projects?status=archived").json()] == [pid]
+    assert client.post("/api/v1/projects", json={"name": "Second", "requirement": "x" * 40}).status_code == 201
