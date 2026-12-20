@@ -26,7 +26,7 @@ All secrets are passed as environment variables to the Docker Manager project (s
   - `auto` (default) verifies when SMTP is configured, and signs users in straight away when it isn't;
   - `required` refuses sign-up until SMTP works;
   - `off` never verifies.
-- SMTP: set `ASF_SMTP_HOST`, `ASF_SMTP_PORT` (587 STARTTLS or 465 TLS), `ASF_SMTP_USERNAME`, `ASF_SMTP_PASSWORD` and `ASF_SMTP_FROM`, then update the `asf` project. The From domain needs SPF/DKIM records at the mail provider. `intelliaadhi.io` currently publishes `v=spf1 -all` and a null MX, so it must be changed before sending as `@intelliaadhi.io`.
+- SMTP: set `ASF_SMTP_HOST`, `ASF_SMTP_PORT` (587 STARTTLS or 465 TLS), `ASF_SMTP_USERNAME`, `ASF_SMTP_PASSWORD` and `ASF_SMTP_FROM`, then update the `asf` project. The From domain needs SPF/DKIM records at the mail provider. Production uses Hostinger Business Email: host `smtp.hostinger.com`, port `465`, the mailbox address as username, and `ASF_SMTP_FROM=ASF <admin@intelliaadhi.io>`. The `intelliaadhi.io` zone already has Hostinger MX, SPF (`include:_spf.mail.hostinger.com`), DKIM (`hostingermail-a/b/c`) and DMARC records. If the mailbox password changes, update `ASF_SMTP_PASSWORD` in the project environment and redeploy; a failed send is logged as `mail.failed` by `asf.mail`.
 - To upgrade a trial organisation, a platform owner sets its plan in Administration → Tenants (or `update tenants set plan='enterprise' where slug='...'`).
 
 ## Deploy / upgrade
