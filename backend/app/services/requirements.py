@@ -12,7 +12,7 @@ import re
 
 from sqlalchemy.orm import Session
 
-from .model_gateway import ModelError, ModelUnavailable, complete, parse_json
+from .model_gateway import ModelError, ModelUnavailable, complete_json
 
 DIMENSIONS: list[tuple[str, str, float, bool]] = [
     # key, label, weight, critical
@@ -253,9 +253,9 @@ def analyse(db: Session, tenant_id: str, text: str, kind: str, name: str, repo_s
         prompt = (f"Project type: {kind}\nProject name: {name}\n"
                   + (f"Existing repository discovery:\n{repo_summary}\n" if repo_summary else "")
                   + f"Requirement:\n<<<\n{text[:60000]}\n>>>\n\n{_SCHEMA_HINT}")
-        out = complete(db, tenant_id, "You are a senior business and requirements analyst. Respond only with JSON.",
-                       prompt, max_tokens=8000, effort="medium")
-        data = parse_json(out.text)
+        res = complete_json(db, tenant_id, "You are a senior business and requirements analyst. Respond only with JSON.",
+                            prompt, role="general", max_tokens=8000, effort="medium")
+        out, data = res.completion, res.data
         merged = {**base, **{k: v for k, v in data.items() if v}}
         merged["engine"] = f"model:{out.model}"
         merged["required_capabilities"] = sorted(set(base["required_capabilities"])

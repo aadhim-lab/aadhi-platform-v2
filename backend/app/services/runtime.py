@@ -36,7 +36,7 @@ from ..models import (
 from ..security import decrypt_secret
 from . import gates, orchestrator, scanners, storage
 from .github import GitHub, GitHubError
-from .model_gateway import ModelError, ModelUnavailable, complete, parse_json
+from .model_gateway import ModelError, ModelUnavailable, complete_json
 
 
 class NonRetryable(RuntimeError):
@@ -110,6 +110,10 @@ QA_SCHEMA = ('Respond with JSON: {"summary": string, "files": [{"path": string, 
 
 
 # ------------------------------------------------------------------------------------------- model call
+# Which local model serves each kind of task. Review and security use a different model family from the
+# developer so findings are independent.
+ROLE_BY_KIND = {"develop": "code", "qa": "code", "review": "review", "security": "review"}
+
 def call_agent(db: Session, project: Project, task: Task, prompt: str, max_tokens: int = 32000) -> dict:
     agent = db.get(Agent, task.agent_id) if task.agent_id else None
     version = None
@@ -123,20 +127,24 @@ def call_agent(db: Session, project: Project, task: Task, prompt: str, max_token
         db.commit()
     log(db, task, f"{agent.name if agent else 'Agent'} started: {task.title} (attempt {task.attempts})",
         session_id=sess.id if task.agent_id else None)
+    role = ROLE_BY_KIND.get(task.kind, "general")
     try:
-        out = complete(db, task.tenant_id, system, prompt, max_tokens=max_tokens,
-                       effort="high" if task.kind in ("develop", "review") else "medium")
+        res = complete_json(db, task.tenant_id, system, prompt, role=role, max_tokens=max_tokens,
+                            effort="high" if task.kind in ("develop", "review") else "medium")
     except ModelUnavailable as e:
         raise NonRetryable(str(e)) from e
     except ModelError as e:
         raise RuntimeError(str(e)) from e
+    out = res.completion
+    for skipped in res.attempts:
+        log(db, task, f"Fell back from {skipped}", level="warning", session_id=sess.id if task.agent_id else None)
     record_usage(db, project, task, out.model, out.tokens_in, out.tokens_out, out.cost_usd)
     if task.agent_id:
         sess.status, sess.model, sess.tokens_in, sess.tokens_out = "completed", out.model, out.tokens_in, out.tokens_out
         sess.cost_usd, sess.finished_at = out.cost_usd, datetime.now(timezone.utc)
     log(db, task, f"Model {out.model}: {out.tokens_in} in / {out.tokens_out} out tokens, ${out.cost_usd:.4f}, {out.latency_ms} ms",
         session_id=sess.id if task.agent_id else None)
-    return parse_json(out.text)
+    return res.data
 
 
 def record_usage(db: Session, project: Project, task: Task | None, model: str, tin: int, tout: int, cost: float) -> None:

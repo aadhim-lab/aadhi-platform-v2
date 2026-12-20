@@ -81,8 +81,15 @@ function ModelsCard() {
   return (
     <Card title="AI model providers" icon={<Bot size={16} />}>
       <p className="small muted" style={{ marginBottom: 10 }}>Agents call models through a provider-neutral gateway. Your organisation's key (BYOK) takes precedence over the platform default. Keys are encrypted and never shown again.</p>
+      {m.data.local?.enabled && (
+        <div className="list-item" style={{ marginBottom: 8 }}><Bot size={16} /><div style={{ flex: 1 }}>
+          <b>Local open-weight models (tried first)</b>
+          <div className="xs faint">Code: {m.data.local.roles.code} · Review &amp; security: {m.data.local.roles.review} · Analysis &amp; docs: {m.data.local.roles.general}</div>
+          <div className="xs faint">Run on the ASF server at no token cost. If a local model fails or returns invalid output, the agent falls back to your key below, then the platform default.</div></div>
+          <Status s={!m.data.local.reachable ? "offline" : Object.values(m.data.local.roles).every((r: any) => m.data.local.installed.includes(r)) ? "connected" : "installing"} /></div>
+      )}
       {m.data.platform_default && <div className="small" style={{ marginBottom: 8 }}>Platform default: <b>{m.data.platform_default.provider}</b> · {m.data.platform_default.model}</div>}
-      {!m.data.platform_default && !m.data.tenant.length && <Alert kind="warn">{m.data.byok_required ? "Add your organisation's own model key to let agents build. Until then, requirement analysis uses the rule engine and build tasks stop with a clear blocker." : "No model is configured. Requirement analysis uses the rule engine; build tasks will stop with a clear blocker until a model is added."}</Alert>}
+      {!m.data.platform_default && !m.data.tenant.length && !m.data.local?.enabled && <Alert kind="warn">{m.data.byok_required ? "Add your organisation's own model key to let agents build. Until then, requirement analysis uses the rule engine and build tasks stop with a clear blocker." : "No model is configured. Requirement analysis uses the rule engine; build tasks will stop with a clear blocker until a model is added."}</Alert>}
       {m.data.tenant.map((p: any) => (
         <div key={p.id} className="list-item"><Bot size={16} /><div style={{ flex: 1 }}><b>{label(p.provider)}</b> · {p.model} {p.is_default && <span className="badge b-gold plain">default</span>}
           <div className="xs faint">{p.api_key ? `key ${p.api_key}` : p.base_url}</div></div><Status s={p.status} />

@@ -1,11 +1,11 @@
-"""Deterministic OpenAI-compatible model stub used only by the test-suite."""
+"""Deterministic model stub (OpenAI-compatible and Ollama native chat) used only by the test-suite."""
 from __future__ import annotations
 
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-STATE = {"reviews": 0, "calls": 0}
+STATE: dict = {"reviews": 0, "calls": 0, "ollama_models": []}
 
 
 def _answer(system: str, prompt: str) -> dict:
@@ -53,11 +53,29 @@ class Handler(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         STATE["calls"] += 1
         msgs = body["messages"]
-        content = json.dumps(_answer(msgs[0]["content"], msgs[-1]["content"]))
-        out = {"choices": [{"message": {"role": "assistant", "content": content}}],
-               "usage": {"prompt_tokens": 1000, "completion_tokens": 200}}
+        if self.path.endswith("/api/chat"):  # Ollama native
+            STATE["ollama_models"].append(body["model"])
+            if body["model"].startswith("broken"):
+                content = "Sure! Here is the code you asked for."  # not JSON: the gateway must fall back
+            else:
+                content = json.dumps(_answer(msgs[0]["content"], msgs[-1]["content"]))
+            out = {"message": {"role": "assistant", "content": content}, "done": True, "done_reason": "stop",
+                   "prompt_eval_count": 900, "eval_count": 150}
+        else:
+            content = json.dumps(_answer(msgs[0]["content"], msgs[-1]["content"]))
+            out = {"choices": [{"message": {"role": "assistant", "content": content}}],
+                   "usage": {"prompt_tokens": 1000, "completion_tokens": 200}}
+        self._send(out)
+
+    def do_GET(self):  # noqa: N802
+        if self.path.endswith("/api/tags"):
+            self._send({"models": [{"name": m} for m in ("qwen3-coder:30b", "devstral-small-2:24b", "qwen3:14b")]})
+        else:
+            self._send({}, 404)
+
+    def _send(self, out: dict, code: int = 200) -> None:
         data = json.dumps(out).encode()
-        self.send_response(200)
+        self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
         self.end_headers()

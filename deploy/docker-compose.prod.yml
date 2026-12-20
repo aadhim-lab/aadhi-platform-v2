@@ -25,6 +25,10 @@ x-asf-env: &asf-env
   ASF_SMTP_USERNAME: ${ASF_SMTP_USERNAME:-}
   ASF_SMTP_PASSWORD: ${ASF_SMTP_PASSWORD:-}
   ASF_SMTP_FROM: ${ASF_SMTP_FROM:-}
+  ASF_LOCAL_MODEL_URL: ${ASF_LOCAL_MODEL_URL:-http://ollama:11434}
+  ASF_LOCAL_MODEL_CODE: ${ASF_LOCAL_MODEL_CODE:-qwen3-coder:30b}
+  ASF_LOCAL_MODEL_REVIEW: ${ASF_LOCAL_MODEL_REVIEW:-devstral-small-2:24b}
+  ASF_LOCAL_MODEL_GENERAL: ${ASF_LOCAL_MODEL_GENERAL:-qwen3:14b}
 
 x-logging: &logging
   driver: json-file
@@ -107,6 +111,38 @@ services:
       - traefik.http.routers.asf-web.tls.certresolver=letsencrypt
       - traefik.http.services.asf-web.loadbalancer.server.port=3000
 
+  # Local open-weight models (CPU). Private to asf-net; separate from any other Ollama on the host.
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: 30m
+    volumes: [ollama:/root/.ollama]
+    mem_limit: 26g
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks: [asf]
+    logging: *logging
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    restart: "no"
+    environment:
+      OLLAMA_HOST: "ollama:11434"
+      MODELS: "${ASF_LOCAL_MODEL_CODE:-qwen3-coder:30b} ${ASF_LOCAL_MODEL_REVIEW:-devstral-small-2:24b} ${ASF_LOCAL_MODEL_GENERAL:-qwen3:14b}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - for m in $${MODELS}; do echo "pull $$m"; ollama pull $$m || echo "FAILED $$m"; done; echo pulls done
+    depends_on:
+      ollama: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+
   backup:
     image: postgres:16-alpine
     restart: unless-stopped
@@ -140,3 +176,4 @@ volumes:
   redisdata:
   artifacts:
   backups:
+  ollama:

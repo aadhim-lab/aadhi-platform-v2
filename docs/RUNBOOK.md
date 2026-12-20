@@ -76,3 +76,19 @@ Artifacts (`artifacts` volume) hold generated files and screenshots; back them u
 - **Model provider outage**: tasks block with the provider error; retry from the task once the provider recovers, or switch provider in Integrations.
 - **Worker crash**: restart policy brings it back; in-flight tasks are reclaimed after lease expiry.
 - **Certificate issues**: check `traefik` logs; DNS must point at 72.61.64.66 and ports 80/443 must be reachable.
+
+## Local open-weight models (Ollama)
+
+The production stack runs its own `ollama` service on the private `asf-net` network (separate from any other Ollama on the host) and an `ollama-pull` one-shot that downloads the configured models into the `ollama` volume on each deploy.
+
+| Role | Default model | Used for |
+|---|---|---|
+| code | `qwen3-coder:30b` (MoE, ~3B active, 19 GB) | development, fixes, QA tests |
+| review | `devstral-small-2:24b` (15 GB) | code review and security review, on a different model family from the developer |
+| general | `qwen3:14b` (9 GB) | requirement analysis, architecture, documentation |
+
+Routing is local-first: each agent call tries the role's local model; if it is unreachable, not installed, runs out of tokens or returns output that is not valid JSON, the call falls back to the organisation's own key and then the platform key. Fallbacks are written to the task's agent log ("Fell back from ...").
+
+The host has 8 vCPUs, 32 GB RAM and no GPU, so `OLLAMA_MAX_LOADED_MODELS=1` and the container is capped at 26 GB. Expect roughly 5-15 tokens/s on CPU: a large build task can take tens of minutes. Change models with `ASF_LOCAL_MODEL_CODE|REVIEW|GENERAL` and redeploy; set `ASF_LOCAL_MODEL_URL=` (empty) to turn local models off.
+
+Check pulls: Docker Manager → `asf` → logs for `ollama-pull` ("pulls done", or "FAILED <model>").

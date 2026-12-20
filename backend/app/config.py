@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     model_api_key: str = ""
     model_base_url: str = ""
 
+    # Local open-weight models served by Ollama. When local_model_url is set, every agent call tries the
+    # local model for its role first and falls back to the tenant's key, then the platform key.
+    local_model_url: str = ""  # e.g. http://ollama:11434
+    local_model_code: str = "qwen3-coder:30b"  # develop, fix, QA tests
+    local_model_review: str = "devstral-small-2:24b"  # independent review / security (different model family)
+    local_model_general: str = "qwen3:14b"  # requirement analysis, architecture, documentation
+    local_model_context: int = 32768
+    local_model_timeout_seconds: int = 3600
+
     # Execution limits
     task_lease_seconds: int = 1800
     max_task_attempts: int = 3

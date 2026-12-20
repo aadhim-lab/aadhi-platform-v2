@@ -1,7 +1,10 @@
 """Provider-neutral model gateway.
 
-Adapters: Anthropic (official SDK), OpenAI / OpenAI-compatible and Ollama (OpenAI-compatible
-chat completions over HTTP). A tenant's own provider (BYOK) wins over the platform default.
+Adapters: Anthropic (official SDK), OpenAI / OpenAI-compatible chat completions, and Ollama's native
+chat API (so the context window and JSON mode can be set). Routing for agent work is local-first:
+when ``ASF_LOCAL_MODEL_URL`` is set, the role's local open-weight model is tried first, then the
+tenant's own provider (BYOK), then the platform default. Output that fails to parse moves on to the
+next provider in the chain.
 When no provider is configured, ``ModelUnavailable`` is raised and callers must fall back to a
 deterministic engine and label the output as such - never fabricate model output.
 """
@@ -84,6 +87,37 @@ def resolve_provider(db: Session | None, tenant_id: str | None) -> ProviderConfi
     raise ModelUnavailable("No model provider is configured. Add one under Integrations → AI model providers.")
 
 
+ROLES = ("code", "review", "general")
+
+
+def local_provider(role: str) -> ProviderConfig | None:
+    s = get_settings()
+    if not s.local_model_url:
+        return None
+    model = {"code": s.local_model_code, "review": s.local_model_review}.get(role, s.local_model_general)
+    if not model:
+        return None
+    return ProviderConfig("ollama", model, "", s.local_model_url, "local")
+
+
+def resolve_chain(db: Session | None, tenant_id: str | None, role: str = "general") -> list[ProviderConfig]:
+    """Providers to try in order: local model for the role, then tenant BYOK / platform default."""
+    chain: list[ProviderConfig] = []
+    local = local_provider(role)
+    if local:
+        chain.append(local)
+    try:
+        remote = resolve_provider(db, tenant_id)
+    except ModelUnavailable:
+        if not chain:
+            raise
+    else:
+        if not any(c.provider == remote.provider and c.model == remote.model and c.base_url == remote.base_url
+                   for c in chain):
+            chain.append(remote)
+    return chain
+
+
 def estimate_cost(model: str, tokens_in: int, tokens_out: int) -> float:
     pin, pout = PRICING.get(model, (0.0, 0.0))
     return round(tokens_in / 1e6 * pin + tokens_out / 1e6 * pout, 6)
@@ -144,21 +178,99 @@ def _openai_compatible(cfg: ProviderConfig, system: str, prompt: str, max_tokens
                       int((time.monotonic() - t0) * 1000))
 
 
-def complete(db: Session | None, tenant_id: str | None, system: str, prompt: str,
-             max_tokens: int = 16000, effort: str = "medium") -> Completion:
-    cfg = resolve_provider(db, tenant_id)
+def _ollama(cfg: ProviderConfig, system: str, prompt: str, max_tokens: int, json_mode: bool) -> Completion:
+    s = get_settings()
+    base = (cfg.base_url or "http://ollama:11434").rstrip("/")
+    if base.endswith("/v1"):
+        base = base[:-3]
+    body: dict = {
+        "model": cfg.model,
+        "stream": False,
+        "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
+        "options": {"num_ctx": s.local_model_context, "num_predict": max_tokens, "temperature": 0.2},
+        "keep_alive": "30m",
+    }
+    if json_mode:
+        body["format"] = "json"
+    if cfg.model.startswith("qwen3:"):
+        body["think"] = False  # hybrid-reasoning model: answer directly, JSON only
+    headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
+    t0 = time.monotonic()
+    try:
+        r = httpx.post(f"{base}/api/chat", json=body, headers=headers, timeout=s.local_model_timeout_seconds)
+    except httpx.HTTPError as e:
+        raise ModelError("Local model server unreachable") from e
+    if r.status_code == 404:
+        raise ModelError(f"Local model {cfg.model} is not installed")
+    if r.status_code >= 400:
+        raise ModelError(f"Local model error {r.status_code}")
+    data = r.json()
+    text = (data.get("message") or {}).get("content") or ""
+    ti, to = int(data.get("prompt_eval_count") or 0), int(data.get("eval_count") or 0)
+    if data.get("done_reason") == "length":
+        raise ModelError(f"Local model {cfg.model} ran out of output tokens")
+    return Completion(text, cfg.model, "ollama", ti, to, 0.0, int((time.monotonic() - t0) * 1000))
+
+
+def _call(cfg: ProviderConfig, system: str, prompt: str, max_tokens: int, effort: str, json_mode: bool = False) -> Completion:
     if cfg.provider == "anthropic":
         return _anthropic(cfg, system, prompt, max_tokens, effort)
-    if cfg.provider in ("openai", "ollama", "openai_compatible"):
+    if cfg.provider == "ollama":
+        return _ollama(cfg, system, prompt, max_tokens, json_mode)
+    if cfg.provider in ("openai", "openai_compatible"):
         return _openai_compatible(cfg, system, prompt, max_tokens)
     raise ModelUnavailable(f"Unsupported provider {cfg.provider}")
 
 
+def complete(db: Session | None, tenant_id: str | None, system: str, prompt: str,
+             max_tokens: int = 16000, effort: str = "medium") -> Completion:
+    return _call(resolve_provider(db, tenant_id), system, prompt, max_tokens, effort)
+
+
+@dataclass
+class JsonCompletion:
+    data: dict
+    completion: Completion
+    source: str
+    attempts: list[str]  # "<provider>/<model>: <error>" for providers that were skipped
+
+
+def complete_json(db: Session | None, tenant_id: str | None, system: str, prompt: str, role: str = "general",
+                  max_tokens: int = 16000, effort: str = "medium") -> JsonCompletion:
+    """Run the provider chain until one returns a valid JSON object."""
+    chain = resolve_chain(db, tenant_id, role)
+    attempts: list[str] = []
+    last: Exception | None = None
+    for cfg in chain:
+        try:
+            out = _call(cfg, system, prompt, max_tokens, effort, json_mode=True)
+            return JsonCompletion(parse_json(out.text), out, cfg.source, attempts)
+        except (ModelError, ModelUnavailable) as e:
+            attempts.append(f"{cfg.provider}/{cfg.model}: {e}")
+            last = e
+    if isinstance(last, ModelUnavailable):
+        raise last
+    raise ModelError("; ".join(attempts) or "No model provider available")
+
+
 def test_provider(cfg: ProviderConfig) -> Completion:
     sys_ = "Reply with the single word OK."
-    if cfg.provider == "anthropic":
-        return _anthropic(cfg, sys_, "ping", 64, "low")
-    return _openai_compatible(cfg, sys_, "ping", 16)
+    return _call(cfg, sys_, "ping", 64 if cfg.provider == "anthropic" else 16, "low")
+
+
+def local_status() -> dict:
+    """Which local models are configured and installed (best effort, never raises)."""
+    s = get_settings()
+    roles = {"code": s.local_model_code, "review": s.local_model_review, "general": s.local_model_general}
+    if not s.local_model_url:
+        return {"enabled": False, "roles": roles, "installed": []}
+    try:
+        r = httpx.get(f"{s.local_model_url.rstrip('/')}/api/tags", timeout=5)
+        installed = sorted(m.get("name", "") for m in r.json().get("models", []))
+        reachable = True
+    except Exception:  # noqa: BLE001
+        installed, reachable = [], False
+    return {"enabled": True, "reachable": reachable, "roles": roles, "installed": installed}
 
 
 _FENCE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.S)
