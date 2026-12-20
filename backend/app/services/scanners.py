@@ -1,0 +1,130 @@
+"""Static QA checks and security scanning executed by the worker.
+
+These checks never execute generated code: they parse/compile only. Executing generated tests
+requires an isolated sandbox worker (see docs/ARCHITECTURE.md) and is reported as not executed
+when no sandbox is configured.
+"""
+from __future__ import annotations
+
+import ast
+import json
+import re
+import shutil
+import subprocess
+import tempfile
+from pathlib import Path
+
+SECRET_RULES = [
+    ("aws-access-key", re.compile(r"AKIA[0-9A-Z]{16}"), "critical"),
+    ("github-token", re.compile(r"gh[pousr]_[A-Za-z0-9]{30,}|github_pat_[A-Za-z0-9_]{40,}"), "critical"),
+    ("private-key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"), "critical"),
+    ("generic-api-key", re.compile(r"(?i)(api[_-]?key|secret|token)\s*[:=]\s*['\"][A-Za-z0-9_\-]{24,}['\"]"), "high"),
+    ("hardcoded-password", re.compile(r"(?i)password\s*[:=]\s*['\"](?!\$\{|<|changeme|example|your|\*{3})[^'\"]{6,}['\"]"), "high"),
+    ("stripe-live-key", re.compile(r"sk_live_[0-9a-zA-Z]{20,}"), "critical"),
+]
+
+SAST_RULES = [
+    ("py-eval", re.compile(r"\beval\s*\("), "high", (".py",), "Use of eval() on dynamic input"),
+    ("py-exec", re.compile(r"\bexec\s*\("), "high", (".py",), "Use of exec()"),
+    ("py-shell-true", re.compile(r"subprocess\.\w+\(.*shell\s*=\s*True"), "high", (".py",), "subprocess with shell=True"),
+    ("py-pickle", re.compile(r"pickle\.loads?\("), "medium", (".py",), "Unpickling untrusted data"),
+    ("sql-concat", re.compile(r"(?i)(execute|query)\s*\(\s*f?['\"].*(select|insert|update|delete).*(\{|\+|%s?['\"]\s*%)"), "high",
+     (".py", ".js", ".ts", ".php", ".java"), "Possible SQL built by string concatenation"),
+    ("js-eval", re.compile(r"\beval\s*\(|new Function\s*\("), "high", (".js", ".ts", ".tsx", ".jsx"), "Dynamic code evaluation"),
+    ("react-dangerous-html", re.compile(r"dangerouslySetInnerHTML"), "medium", (".tsx", ".jsx"), "Raw HTML injection point"),
+    ("jwt-none", re.compile(r"(?i)algorithms?\s*=\s*\[?['\"]none['\"]"), "critical", (".py", ".js", ".ts"), "JWT 'none' algorithm"),
+    ("tls-verify-off", re.compile(r"verify\s*=\s*False|rejectUnauthorized\s*:\s*false"), "high",
+     (".py", ".js", ".ts"), "TLS verification disabled"),
+    ("cors-wildcard-credentials", re.compile(r"allow_origins\s*=\s*\[\s*['\"]\*['\"]\s*\].*allow_credentials\s*=\s*True", re.S),
+     "medium", (".py",), "Wildcard CORS with credentials"),
+    ("debug-enabled", re.compile(r"(?i)\bDEBUG\s*=\s*True\b"), "low", (".py",), "Debug mode enabled"),
+]
+
+
+def secret_scan(files: dict[str, str]) -> list[dict]:
+    out = []
+    for path, content in files.items():
+        if path.endswith((".example", ".sample", ".md")):
+            continue
+        for i, line in enumerate(content.splitlines(), 1):
+            for rule, pat, sev in SECRET_RULES:
+                if pat.search(line):
+                    out.append({"scanner": "secrets", "rule": rule, "severity": sev, "file": path, "line": i,
+                                "message": f"Potential secret ({rule})"})
+    return out
+
+
+def sast_scan(files: dict[str, str]) -> list[dict]:
+    out = []
+    for path, content in files.items():
+        for rule, pat, sev, exts, msg in SAST_RULES:
+            if not path.endswith(exts):
+                continue
+            for i, line in enumerate(content.splitlines(), 1):
+                if pat.search(line):
+                    out.append({"scanner": "sast", "rule": rule, "severity": sev, "file": path, "line": i, "message": msg})
+    return out
+
+
+def dependency_review(files: dict[str, str]) -> list[dict]:
+    """Flag unpinned dependencies (supply-chain hygiene)."""
+    out = []
+    req = files.get("requirements.txt") or files.get("backend/requirements.txt") or ""
+    for i, line in enumerate(req.splitlines(), 1):
+        s = line.strip()
+        if s and not s.startswith(("#", "-")) and "==" not in s:
+            out.append({"scanner": "dependencies", "rule": "unpinned-python-dependency", "severity": "low",
+                        "file": "requirements.txt", "line": i, "message": f"Unpinned dependency: {s}"})
+    for name in [p for p in files if p.endswith("package.json")]:
+        try:
+            pkg = json.loads(files[name])
+        except json.JSONDecodeError:
+            continue
+        for section in ("dependencies", "devDependencies"):
+            for dep, ver in (pkg.get(section) or {}).items():
+                if isinstance(ver, str) and ver in ("*", "latest", ""):
+                    out.append({"scanner": "dependencies", "rule": "unpinned-npm-dependency", "severity": "low",
+                                "file": name, "line": 0, "message": f"Unpinned dependency: {dep}@{ver}"})
+    return out
+
+
+def static_checks(files: dict[str, str], timeout: int = 60) -> dict:
+    """Syntax validation without execution. Returns a test-run style report."""
+    results = []
+    node = shutil.which("node")
+    with tempfile.TemporaryDirectory(prefix="asf-qa-") as tmp:
+        for path, content in files.items():
+            if content.startswith("[truncated"):
+                continue
+            ext = Path(path).suffix.lower()
+            status, detail = "skipped", ""
+            if ext == ".py":
+                try:
+                    ast.parse(content, filename=path)
+                    status = "passed"
+                except SyntaxError as e:
+                    status, detail = "failed", f"SyntaxError line {e.lineno}: {e.msg}"
+            elif ext == ".json":
+                try:
+                    json.loads(content)
+                    status = "passed"
+                except json.JSONDecodeError as e:
+                    status, detail = "failed", f"Invalid JSON: {e.msg} (line {e.lineno})"
+            elif ext in (".js", ".mjs", ".cjs") and node:
+                f = Path(tmp) / ("c" + ext)
+                f.write_text(content, encoding="utf-8")
+                try:
+                    r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True, timeout=timeout)
+                    status = "passed" if r.returncode == 0 else "failed"
+                    detail = r.stderr.strip().splitlines()[-1] if r.returncode else ""
+                except subprocess.TimeoutExpired:
+                    status, detail = "failed", "Syntax check timed out"
+            elif ext in (".yml", ".yaml", ".toml", ".ts", ".tsx", ".jsx", ".html", ".css", ".md", ".sql", ".txt", ".env",
+                         ".example", ".dockerfile", ""):
+                status, detail = "skipped", "No offline validator for this file type"
+            results.append({"file": path, "status": status, "detail": detail})
+    passed = sum(r["status"] == "passed" for r in results)
+    failed = sum(r["status"] == "failed" for r in results)
+    skipped = sum(r["status"] == "skipped" for r in results)
+    return {"kind": "static", "passed": passed, "failed": failed, "skipped": skipped, "results": results,
+            "note": "Syntax/structure validation only. Generated tests are not executed without an isolated sandbox worker."}

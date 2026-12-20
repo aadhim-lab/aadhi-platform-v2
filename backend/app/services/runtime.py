@@ -1,0 +1,481 @@
+"""Agent Execution Runtime.
+
+Executes one leased task: builds scoped context, calls the model gateway with the agent's
+versioned system prompt, validates structured output, writes files to the isolated project
+workspace, records costs/messages/artifacts and drives the build-review-correct loop.
+"""
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timezone
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from .. import audit
+from ..config import get_settings
+from ..models import (
+    Agent,
+    AgentMessage,
+    AgentSession,
+    AgentVersion,
+    Defect,
+    Project,
+    ProjectAcceptanceCriterion,
+    ReleaseRecord,
+    Repository,
+    RepositoryConnection,
+    SecurityFinding,
+    Task,
+    TaskDependency,
+    TestRun,
+    TestSuite,
+    UsageRecord,
+)
+from ..security import decrypt_secret
+from . import gates, orchestrator, scanners, storage
+from .github import GitHub, GitHubError
+from .model_gateway import ModelError, ModelUnavailable, complete, parse_json
+
+
+class NonRetryable(RuntimeError):
+    pass
+
+
+def log(db: Session, task: Task, content: str, level: str = "info", kind: str = "log", session_id: str | None = None) -> None:
+    db.add(AgentMessage(tenant_id=task.tenant_id, project_id=task.project_id, task_id=task.id, agent_id=task.agent_id,
+                        session_id=session_id, level=level, kind=kind, content=audit.redact(content)[:20000]))
+    db.commit()
+
+
+# ------------------------------------------------------------------------------------------- context
+def _deps(db: Session, task: Task) -> list[Task]:
+    ids = db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id == task.id)).all()
+    return list(db.scalars(select(Task).where(Task.id.in_(ids)))) if ids else []
+
+
+def _criteria(db: Session, project: Project) -> list[ProjectAcceptanceCriterion]:
+    return list(db.scalars(select(ProjectAcceptanceCriterion).where(ProjectAcceptanceCriterion.project_id == project.id)
+                           .order_by(ProjectAcceptanceCriterion.code)))
+
+
+def build_context(db: Session, project: Project, task: Task, include_files: bool, file_budget: int = 150_000) -> str:
+    a = project.analysis or {}
+    parts = [
+        f"# Project: {project.name}\nType: {project.kind}\nExecution mode: {project.mode}",
+        f"## Objective\n{a.get('objective') or project.objective}",
+        "## Functional requirements\n" + "\n".join(f"- {x}" for x in a.get("functional", [])[:40]),
+        "## Non-functional requirements\n" + "\n".join(f"- {x}" for x in a.get("non_functional", [])[:20]),
+        "## Architecture\n" + json.dumps(a.get("architecture", {}), indent=1),
+        "## Acceptance criteria\n" + "\n".join(f"- {c.code}: {c.text}" for c in _criteria(db, project)),
+        "## Assumptions\n" + "\n".join(f"- {x['text'] if isinstance(x, dict) else x}" for x in a.get("assumptions", [])),
+    ]
+    for d in _deps(db, task):
+        out = d.output or {}
+        parts.append(f"## Output of {d.key} — {d.title}\n{str(out.get('summary', ''))[:4000]}"
+                     + (f"\nFiles: {', '.join(out.get('files', [])[:80])}" if out.get("files") else ""))
+        if out.get("context_files"):
+            for path, content in list(out["context_files"].items())[:40]:
+                parts.append(f"### Existing file {path}\n```\n{content[:12000]}\n```")
+    if include_files:
+        used = 0
+        files = storage.read_workspace(project.tenant_id, project.id)
+        for path, content in files.items():
+            if used + len(content) > file_budget:
+                parts.append(f"(workspace truncated; {len(files)} files total)")
+                break
+            parts.append(f"### Workspace file {path}\n```\n{content}\n```")
+            used += len(content)
+    if task.input_context.get("defects"):
+        parts.append("## Defects you must fix\n" + "\n".join(f"- [{d.get('severity')}] {d.get('file', '')}: {d.get('message')}"
+                                                             for d in task.input_context["defects"]))
+    return "\n\n".join(parts)
+
+
+FILES_SCHEMA = ('Respond with JSON: {"summary": string, "files": [{"path": string, "content": string}], '
+                '"assumptions": string[], "notes": string[]}. Paths are relative to the repository root. '
+                'Return complete file contents (no placeholders, no ellipses). Never include secrets; use environment variables '
+                'and a .env.example with placeholder values.')
+DOCS_SCHEMA = ('Respond with JSON: {"summary": string, "documents": [{"path": string, "content": string}], '
+               '"decisions": [{"title": string, "decision": string, "consequences": string}]}. Documents are markdown under docs/ '
+               'unless stated otherwise.')
+REVIEW_SCHEMA = ('Respond with JSON: {"verdict": "approve" | "changes_requested", "summary": string, '
+                 '"findings": [{"severity": "critical"|"high"|"medium"|"low", "file": string, "message": string, '
+                 '"capability": string}]}. Request changes only for defects that violate acceptance criteria, correctness, '
+                 'security or maintainability; list minor suggestions as low severity.')
+QA_SCHEMA = ('Respond with JSON: {"summary": string, "files": [{"path": string, "content": string}], '
+             '"criteria_map": [{"code": string, "test": string, "method": "automated"|"manual"}], '
+             '"test_plan": string}. Put tests under tests/ (or the stack\'s conventional test folder).')
+
+
+# ------------------------------------------------------------------------------------------- model call
+def call_agent(db: Session, project: Project, task: Task, prompt: str, max_tokens: int = 32000) -> dict:
+    agent = db.get(Agent, task.agent_id) if task.agent_id else None
+    version = None
+    if agent:
+        version = db.scalars(select(AgentVersion).where(AgentVersion.agent_id == agent.id, AgentVersion.is_current.is_(True))).first()
+    system = version.system_prompt if version else "You are a senior software delivery agent. Respond only with JSON."
+    sess = AgentSession(tenant_id=task.tenant_id, project_id=task.project_id, agent_id=task.agent_id or "", task_id=task.id,
+                        attempt=task.attempts)
+    if task.agent_id:
+        db.add(sess)
+        db.commit()
+    log(db, task, f"{agent.name if agent else 'Agent'} started: {task.title} (attempt {task.attempts})",
+        session_id=sess.id if task.agent_id else None)
+    try:
+        out = complete(db, task.tenant_id, system, prompt, max_tokens=max_tokens,
+                       effort="high" if task.kind in ("develop", "review") else "medium")
+    except ModelUnavailable as e:
+        raise NonRetryable(str(e)) from e
+    except ModelError as e:
+        raise RuntimeError(str(e)) from e
+    record_usage(db, project, task, out.model, out.tokens_in, out.tokens_out, out.cost_usd)
+    if task.agent_id:
+        sess.status, sess.model, sess.tokens_in, sess.tokens_out = "completed", out.model, out.tokens_in, out.tokens_out
+        sess.cost_usd, sess.finished_at = out.cost_usd, datetime.now(timezone.utc)
+    log(db, task, f"Model {out.model}: {out.tokens_in} in / {out.tokens_out} out tokens, ${out.cost_usd:.4f}, {out.latency_ms} ms",
+        session_id=sess.id if task.agent_id else None)
+    return parse_json(out.text)
+
+
+def record_usage(db: Session, project: Project, task: Task | None, model: str, tin: int, tout: int, cost: float) -> None:
+    db.add(UsageRecord(tenant_id=project.tenant_id, project_id=project.id, task_id=task.id if task else None,
+                       kind="model_tokens", quantity=tin + tout, unit="tokens", cost_usd=cost,
+                       meta={"model": model, "input": tin, "output": tout}))
+    project.spent_usd = round(project.spent_usd + cost, 6)
+    if task:
+        task.cost_usd = round(task.cost_usd + cost, 6)
+    db.commit()
+
+
+def write_files(db: Session, project: Project, task: Task, files: list) -> list[str]:
+    written = []
+    for f in files or []:
+        if not isinstance(f, dict) or "path" not in f or "content" not in f:
+            continue
+        try:
+            rel = storage.safe_rel_path(str(f["path"]))
+        except ValueError as e:
+            log(db, task, f"Rejected file path: {e}", "warn")
+            continue
+        content = str(f["content"])
+        findings = scanners.secret_scan({rel: content})
+        if any(x["severity"] == "critical" for x in findings):
+            log(db, task, f"Blocked write of {rel}: contains a credential pattern", "error")
+            continue
+        storage.write_workspace_file(project.tenant_id, project.id, rel, content)
+        written.append(rel)
+    return written
+
+
+# ------------------------------------------------------------------------------------------- handlers
+def h_discovery(db: Session, project: Project, task: Task) -> dict:
+    repo = db.get(Repository, project.repository_id) if project.repository_id else None
+    if not repo:
+        raise NonRetryable("No repository connected to this project")
+    conn = db.get(RepositoryConnection, repo.connection_id)
+    gh = GitHub(decrypt_secret(conn.token_enc))
+    try:
+        disc = gh.discover(repo.full_name)
+    except GitHubError as e:
+        if e.status in (401, 403, 404):
+            raise NonRetryable(f"Repository access insufficient: {e}") from e
+        raise
+    repo.discovery = {k: v for k, v in disc.items() if k != "paths"} | {"path_sample": disc["paths"][:300]}
+    repo.default_branch = disc["default_branch"]
+    log(db, task, f"Discovered {disc['file_count']} files; stack: {', '.join(disc['stack']) or 'unknown'}; "
+                  f"baseline {disc['baseline_sha'][:10]}")
+    summary = (f"Repository {repo.full_name} @ {disc['default_branch']} ({disc['baseline_sha'][:10]}). "
+               f"{disc['file_count']} files. Stack: {', '.join(disc['stack']) or 'unknown'}. "
+               f"Languages: {', '.join(disc['languages'])}. CI: {len(disc['ci'])} workflow(s). Tests: {len(disc['tests'])} file(s). "
+               f"Migrations: {len(disc['migrations'])} file(s).")
+    doc = f"# Discovery report\n\n{summary}\n\n## README excerpt\n\n{disc['readme'][:3000]}\n"
+    art = storage.store_bytes(db, project.tenant_id, project.id, "report", "discovery-report.md", doc.encode(), task.id)
+    return {"summary": summary, "baseline_sha": disc["baseline_sha"], "paths": disc["paths"][:3000],
+            "artifact_id": art.id, "stack": disc["stack"]}
+
+
+def h_impact(db: Session, project: Project, task: Task) -> dict:
+    disc = next((d.output for d in _deps(db, task) if d.key == "T-DISC"), {}) or {}
+    repo = db.get(Repository, project.repository_id)
+    conn = db.get(RepositoryConnection, repo.connection_id)
+    gh = GitHub(decrypt_secret(conn.token_enc))
+    req = project.objective or (project.analysis or {}).get("summary", "")
+    pick = call_agent(db, project, task,
+                      f"Requirement:\n{req}\n\nRepository files:\n" + "\n".join(disc.get("paths", [])[:2500])
+                      + '\n\nSelect up to 30 existing files most relevant to implementing this change. '
+                        'Respond with JSON {"paths": string[]}.', max_tokens=4000)
+    context_files: dict[str, str] = {}
+    for p in (pick.get("paths") or [])[:30]:
+        if p in disc.get("paths", []):
+            try:
+                context_files[p] = gh.read_file(repo.full_name, p, disc.get("baseline_sha", repo.default_branch))[:40000]
+            except GitHubError:
+                pass
+    files_txt = "\n\n".join(f"### {p}\n```\n{c[:15000]}\n```" for p, c in context_files.items())
+    out = call_agent(db, project, task,
+                     f"{build_context(db, project, task, False)}\n\n{files_txt}\n\nProduce a change impact analysis covering: "
+                     "requested changes, affected functionality, modules to modify, modules that must remain untouched, "
+                     "database, API compatibility, UX, security and migration impact, regression tests required and rollback approach. "
+                     + DOCS_SCHEMA)
+    written = write_files(db, project, task, out.get("documents", []))
+    return {"summary": out.get("summary", ""), "files": written, "context_files": context_files,
+            "baseline_sha": disc.get("baseline_sha", "")}
+
+
+def h_documents(db: Session, project: Project, task: Task) -> dict:
+    extra = ""
+    if task.kind == "design" and task.capability == "ui_ux_design":
+        extra = (" Also produce static, self-contained HTML wireframes (inline CSS, no external assets, no scripts) "
+                 "for the key screens under docs/wireframes/<screen>.html.")
+    if task.kind == "docs":
+        extra = (" Include README.md at the repository root, docs/RUNBOOK.md (deploy, backup, restore, rollback, monitoring), "
+                 "docs/USER_GUIDE.md and docs/ADMIN_GUIDE.md, docs/KNOWN_LIMITATIONS.md.")
+    out = call_agent(db, project, task, f"{build_context(db, project, task, task.kind == 'docs', 80_000)}\n\n"
+                                        f"Task {task.key}: {task.title}\nObjective: {task.objective}\n"
+                                        f"Expected output: {task.expected_output}.{extra}\n\n{DOCS_SCHEMA}")
+    written = write_files(db, project, task, out.get("documents", []))
+    if task.kind == "design":
+        from ..models import ArchitectureDecision
+
+        n = len(db.scalars(select(ArchitectureDecision.id).where(ArchitectureDecision.project_id == project.id)).all())
+        for d in out.get("decisions", [])[:10]:
+            n += 1
+            db.add(ArchitectureDecision(tenant_id=project.tenant_id, project_id=project.id, number=n,
+                                        title=str(d.get("title", ""))[:300], decision=str(d.get("decision", "")),
+                                        consequences=str(d.get("consequences", "")), status="proposed"))
+        for w in [p for p in written if p.startswith("docs/wireframes/") and p.endswith(".html")]:
+            orchestrator.enqueue_job(db, project.tenant_id, "capture", {"workspace_file": w, "phase": "design",
+                                                                       "scenario": f"Wireframe {w.rsplit('/', 1)[-1]}"},
+                                     project.id)
+    return {"summary": out.get("summary", ""), "files": written}
+
+
+def h_develop(db: Session, project: Project, task: Task) -> dict:
+    policy = ("This is an EXISTING system: make the smallest safe change, keep existing structure and public APIs, "
+              "return full contents only for files you modify or add." if project.kind in ("enhancement", "defect") else
+              "Produce a complete, runnable implementation of your part, consistent with files already in the workspace.")
+    out = call_agent(db, project, task,
+                     f"{build_context(db, project, task, True)}\n\nTask {task.key}: {task.title}\nObjective: {task.objective}\n"
+                     f"Expected output: {task.expected_output}\n{policy}\n\n{FILES_SCHEMA}", max_tokens=64000)
+    written = write_files(db, project, task, out.get("files", []))
+    if not written:
+        raise RuntimeError("Agent returned no usable files")
+    log(db, task, f"Wrote {len(written)} file(s): {', '.join(written[:15])}{' …' if len(written) > 15 else ''}", kind="output")
+    return {"summary": out.get("summary", ""), "files": written, "assumptions": out.get("assumptions", []),
+            "notes": out.get("notes", [])}
+
+
+def _correction(db: Session, project: Project, gate_task: Task, defects: list[dict], source: str) -> bool:
+    """Create corrective tasks and re-queue the gate task. Returns False when the cycle limit is reached."""
+    cycles = int(gate_task.input_context.get("cycles", 0))
+    if cycles >= get_settings().max_correction_cycles:
+        return False
+    by_cap: dict[str, list[dict]] = {}
+    develop_caps = {t.capability for t in db.scalars(select(Task).where(Task.project_id == project.id, Task.kind == "develop"))}
+    for d in defects:
+        cap = d.get("capability") if d.get("capability") in develop_caps else None
+        by_cap.setdefault(cap or "backend_development", []).append(d)
+    from .catalog import capability_to_agent_key
+
+    cap_agent = capability_to_agent_key()
+    agents = {a.key: a.id for a in db.scalars(select(Agent))}
+    new_ids = []
+    for cap, items in by_cap.items():
+        n = len(db.scalars(select(Task.id).where(Task.project_id == project.id)).all())
+        fix = Task(tenant_id=project.tenant_id, project_id=project.id, milestone_id=gate_task.milestone_id,
+                   key=f"T-FIX{n + 1:02d}", title=f"Correct {len(items)} {source} finding(s) ({cap.replace('_', ' ')})",
+                   kind="develop", capability=cap, agent_id=agents.get(cap_agent.get(cap, "backend")),
+                   objective=f"Resolve the {source} findings listed below without changing unrelated behaviour.",
+                   expected_output="Corrected files", input_context={"defects": items}, status="ready",
+                   correction_of=gate_task.id, position=gate_task.position)
+        db.add(fix)
+        db.flush()
+        for d in items:
+            df = db.get(Defect, d["defect_id"]) if d.get("defect_id") else None
+            if df:
+                df.status, df.fix_task_id = "fixing", fix.id
+        new_ids.append(fix.id)
+        db.add(TaskDependency(task_id=gate_task.id, depends_on_id=fix.id))
+    gate_task.input_context = {**gate_task.input_context, "cycles": cycles + 1}
+    gate_task.status = "pending"
+    gate_task.lease_until = None
+    log(db, gate_task, f"Correction cycle {cycles + 1}: created {len(new_ids)} corrective task(s); {gate_task.key} will re-run.",
+        "warn", "handoff")
+    return True
+
+
+def h_review(db: Session, project: Project, task: Task) -> dict:
+    out = call_agent(db, project, task, f"{build_context(db, project, task, True, 220_000)}\n\nYou are the independent reviewer. "
+                                        f"Evaluate the workspace against the acceptance criteria.\n{REVIEW_SCHEMA}", max_tokens=16000)
+    findings = [f for f in out.get("findings", []) if isinstance(f, dict)]
+    blocking = [f for f in findings if f.get("severity") in ("critical", "high")]
+    verdict = out.get("verdict", "changes_requested" if blocking else "approve")
+    defects = []
+    for f in findings:
+        if f.get("severity") in ("critical", "high", "medium"):
+            d = Defect(tenant_id=project.tenant_id, project_id=project.id, title=str(f.get("message", ""))[:300],
+                       description=f"{f.get('file', '')}: {f.get('message', '')}", severity=f.get("severity", "medium"),
+                       release_blocking=f.get("severity") in ("critical", "high"), source_task_id=task.id)
+            db.add(d)
+            db.flush()
+            defects.append({**f, "defect_id": d.id})
+    if verdict == "changes_requested" and defects:
+        if _correction(db, project, task, defects, "review"):
+            return {"_requeue": True}
+        log(db, task, "Correction limit reached; findings remain open for human decision.", "warn")
+    return {"summary": out.get("summary", ""), "verdict": "approve" if not blocking else verdict, "findings": findings}
+
+
+def h_qa(db: Session, project: Project, task: Task) -> dict:
+    files_written: list[str] = []
+    criteria_map: list = []
+    plan = ""
+    if not task.input_context.get("tests_written"):
+        out = call_agent(db, project, task, f"{build_context(db, project, task, True, 180_000)}\n\nWrite automated tests mapped to "
+                                            f"each acceptance criterion and a concise test plan.\n{QA_SCHEMA}", max_tokens=48000)
+        files_written = write_files(db, project, task, out.get("files", []))
+        criteria_map = out.get("criteria_map", [])
+        plan = out.get("test_plan", "")
+        task.input_context = {**task.input_context, "tests_written": True, "criteria_map": criteria_map}
+    files = storage.read_workspace(project.tenant_id, project.id)
+    report = scanners.static_checks(files, get_settings().sandbox_timeout_seconds)
+    suite = db.scalars(select(TestSuite).where(TestSuite.project_id == project.id, TestSuite.kind == "static")).first()
+    if not suite:
+        suite = TestSuite(tenant_id=project.tenant_id, project_id=project.id, name="Static validation", kind="static")
+        db.add(suite)
+        db.flush()
+    run = TestRun(tenant_id=project.tenant_id, project_id=project.id, suite_id=suite.id, task_id=task.id,
+                  status="passed" if report["failed"] == 0 else "failed", passed=report["passed"], failed=report["failed"],
+                  skipped=report["skipped"], report=report)
+    db.add(run)
+    crit = {c.code: c for c in _criteria(db, project)}
+    for m in task.input_context.get("criteria_map", []):
+        c = crit.get(str(m.get("code")))
+        if c:
+            c.verification = f"{m.get('method', 'automated')}: {m.get('test', '')}"[:1000]
+            c.status = "covered"
+    log(db, task, f"Static validation: {report['passed']} passed, {report['failed']} failed, {report['skipped']} not executable offline",
+        "info" if report["failed"] == 0 else "warn", "output")
+    if report["failed"]:
+        defects = []
+        for r in [x for x in report["results"] if x["status"] == "failed"][:30]:
+            d = Defect(tenant_id=project.tenant_id, project_id=project.id, title=f"Check failed: {r['file']}",
+                       description=r["detail"], severity="high", release_blocking=True, source_task_id=task.id)
+            db.add(d)
+            db.flush()
+            defects.append({"severity": "high", "file": r["file"], "message": r["detail"], "defect_id": d.id})
+        if _correction(db, project, task, defects, "QA"):
+            return {"_requeue": True}
+    return {"summary": f"{plan[:1500]}\nStatic validation: {report['passed']} passed, {report['failed']} failed.",
+            "files": files_written, "test_run_id": run.id}
+
+
+def h_security(db: Session, project: Project, task: Task) -> dict:
+    files = storage.read_workspace(project.tenant_id, project.id)
+    findings = scanners.secret_scan(files) + scanners.sast_scan(files) + scanners.dependency_review(files)
+    # resolve previous findings that no longer reproduce
+    prev = db.scalars(select(SecurityFinding).where(SecurityFinding.project_id == project.id, SecurityFinding.status == "open")).all()
+    current = {(f["rule"], f["file"], f["line"]) for f in findings}
+    for p in prev:
+        if (p.rule, p.file, p.line) not in current:
+            p.status = "resolved"
+    known = {(p.rule, p.file, p.line) for p in prev}
+    for f in findings:
+        if (f["rule"], f["file"], f["line"]) not in known:
+            db.add(SecurityFinding(tenant_id=project.tenant_id, project_id=project.id, **f))
+    threat = {}
+    try:
+        threat = call_agent(db, project, task, f"{build_context(db, project, task, True, 120_000)}\n\nWrite a concise threat model "
+                                               f"(STRIDE) and security review as docs/SECURITY_REVIEW.md. {DOCS_SCHEMA}", 12000)
+        write_files(db, project, task, threat.get("documents", []))
+    except NonRetryable as e:
+        log(db, task, f"Threat model skipped: {e}", "warn")
+    blocking = [f for f in findings if f["severity"] in ("critical", "high")]
+    log(db, task, f"Security scan: {len(findings)} finding(s), {len(blocking)} critical/high", "warn" if blocking else "info", "output")
+    if blocking:
+        defects = []
+        for f in blocking[:30]:
+            d = Defect(tenant_id=project.tenant_id, project_id=project.id, title=f"Security: {f['message']}",
+                       description=f"{f['file']}:{f['line']} ({f['rule']})", severity=f["severity"], release_blocking=True,
+                       source_task_id=task.id)
+            db.add(d)
+            db.flush()
+            defects.append({**f, "defect_id": d.id})
+        if _correction(db, project, task, defects, "security"):
+            return {"_requeue": True}
+    return {"summary": f"{len(findings)} finding(s); {len(blocking)} critical/high. {threat.get('summary', '')}"[:3000]}
+
+
+def h_release(db: Session, project: Project, task: Task) -> dict:
+    # resolve defects whose fix tasks completed and whose gate re-run passed
+    for d in db.scalars(select(Defect).where(Defect.project_id == project.id, Defect.status == "fixing")):
+        fix = db.get(Task, d.fix_task_id) if d.fix_task_id else None
+        if fix and fix.status == "done":
+            d.status = "resolved"
+    db.flush()
+    result = gates.evaluate(db, project)
+    n = len(db.scalars(select(ReleaseRecord.id).where(ReleaseRecord.project_id == project.id)).all())
+    version = f"1.0.{n}"
+    manifest = json.dumps({"project": project.name, "version": version, "gates": result}, indent=2, default=str)
+    pkg = storage.zip_workspace(project.tenant_id, project.id, {"RELEASE_MANIFEST.json": manifest})
+    art = storage.store_bytes(db, project.tenant_id, project.id, "package",
+                              f"{re.sub(r'[^a-z0-9]+', '-', project.name.lower()).strip('-')}-{version}.zip", pkg, task.id)
+    rec = ReleaseRecord(tenant_id=project.tenant_id, project_id=project.id, version=version, gates=result,
+                        passed=result["passed"], package_artifact_id=art.id,
+                        notes="All mandatory gates passed." if result["passed"] else "Release blocked by failed gates.")
+    db.add(rec)
+    failed = [g["label"] for g in result["gates"] if g["status"] != "passed" and g["mandatory"]]
+    log(db, task, ("Release gates passed." if result["passed"] else f"Release blocked: {', '.join(failed)}"),
+        "info" if result["passed"] else "warn", "output")
+    if project.repository_id:
+        orchestrator.enqueue_job(db, project.tenant_id, "publish", {"release_id": rec.id}, project.id)
+        log(db, task, "Queued publication to GitHub (feature branch + pull request).")
+    return {"summary": rec.notes, "gates_passed": result["passed"], "release_id": rec.id, "package_artifact_id": art.id,
+            "failed_gates": failed}
+
+
+HANDLERS = {
+    "discovery": h_discovery,
+    "analyse": h_documents,
+    "design": h_documents,
+    "docs": h_documents,
+    "develop": h_develop,
+    "review": h_review,
+    "qa": h_qa,
+    "security": h_security,
+    "release": h_release,
+}
+
+
+def execute(db: Session, task: Task) -> None:
+    project = db.get(Project, task.project_id)
+    handler = h_impact if task.key == "T-IMPACT" else HANDLERS.get(task.kind, h_documents)
+    try:
+        output = handler(db, project, task)
+    except NonRetryable as e:
+        db.rollback()
+        task = db.get(Task, task.id)
+        orchestrator.fail_task(db, task, str(e), retryable=False)
+        log(db, task, f"Blocked: {e}", "error")
+        db.commit()
+        return
+    except Exception as e:  # noqa: BLE001 - every failure is recorded and retried per policy
+        db.rollback()
+        task = db.get(Task, task.id)
+        orchestrator.fail_task(db, task, f"{type(e).__name__}: {e}", retryable=True)
+        log(db, task, f"Attempt {task.attempts} failed: {type(e).__name__}: {e}", "error")
+        db.commit()
+        return
+    if output.get("_requeue"):
+        orchestrator.refresh_ready(db, project)
+        orchestrator.checkpoint(db, project, "task.correction", task)
+        db.commit()
+        return
+    orchestrator.complete_task(db, task, output)
+    log(db, task, f"Completed: {str(output.get('summary', ''))[:600]}", kind="output")
+    audit.record(db, "task.completed", tenant_id=project.tenant_id, actor_label=f"agent:{task.capability}",
+                 resource_type="task", resource_id=task.id, correlation_id=project.correlation_id,
+                 data={"key": task.key, "cost_usd": task.cost_usd})
+    db.commit()

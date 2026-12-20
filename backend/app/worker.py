@@ -1,0 +1,90 @@
+"""ASF execution worker.
+
+Run with ``python -m app.worker``. Any number of workers can run; leases in PostgreSQL guarantee
+a task is executed by one worker at a time and is recovered if a worker dies.
+"""
+from __future__ import annotations
+
+import logging
+import signal
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+
+from sqlalchemy import update
+
+from .config import get_settings
+from .db import SessionLocal
+from .logging_setup import configure_logging
+from .models import Task
+from .services import jobs, orchestrator, runtime
+
+log = logging.getLogger("asf.worker")
+_stop = threading.Event()
+
+
+def _heartbeat(task_id: str, done: threading.Event) -> None:
+    lease = get_settings().task_lease_seconds
+    while not done.wait(60):
+        with SessionLocal() as db:
+            db.execute(update(Task).where(Task.id == task_id, Task.status == "running")
+                       .values(lease_until=datetime.now(timezone.utc) + timedelta(seconds=lease)))
+            db.commit()
+
+
+def run_once() -> bool:
+    """Process at most one task and one job. Returns True if anything ran."""
+    did = False
+    with SessionLocal() as db:
+        task = orchestrator.claim_next(db)
+        if task:
+            did = True
+            log.info("task.start", extra={"task": task.key, "project": task.project_id})
+            done = threading.Event()
+            hb = threading.Thread(target=_heartbeat, args=(task.id, done), daemon=True)
+            hb.start()
+            try:
+                runtime.execute(db, task)
+            finally:
+                done.set()
+            log.info("task.end", extra={"task": task.key})
+    with SessionLocal() as db:
+        job = orchestrator.claim_job(db)
+        if job:
+            did = True
+            log.info("job.start", extra={"job": job.kind, "id": job.id})
+            jobs.run(db, job)
+    return did
+
+
+def main() -> None:
+    configure_logging()
+    signal.signal(signal.SIGTERM, lambda *_: _stop.set())
+    signal.signal(signal.SIGINT, lambda *_: _stop.set())
+    log.info("worker.started", extra={"worker": orchestrator.WORKER_ID})
+    r = None
+    try:
+        import redis
+
+        r = redis.Redis.from_url(get_settings().redis_url, socket_timeout=10)
+    except Exception:  # noqa: BLE001
+        r = None
+    while not _stop.is_set():
+        try:
+            if run_once():
+                continue
+            if r is not None:
+                try:
+                    r.blpop(["asf:wake:tasks", "asf:wake:jobs"], timeout=5)
+                    continue
+                except Exception:  # noqa: BLE001
+                    pass
+            time.sleep(5)
+        except Exception:  # noqa: BLE001 - never let the loop die; state is durable in the DB
+            log.exception("worker.loop_error")
+            time.sleep(5)
+    log.info("worker.stopped")
+
+
+if __name__ == "__main__":
+    main()

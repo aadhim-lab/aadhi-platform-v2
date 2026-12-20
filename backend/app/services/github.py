@@ -1,0 +1,157 @@
+"""GitHub provider adapter (REST v3).
+
+Tokens are supplied per tenant (fine-grained PAT or GitHub App installation token), stored encrypted
+and only decrypted inside this module. Publication always goes to a new feature branch plus a pull
+request (Mode A). Protected branches are never written.
+"""
+from __future__ import annotations
+
+import base64
+from dataclasses import dataclass
+
+import httpx
+
+API = "https://api.github.com"
+MAX_FILE_BYTES = 200_000
+
+
+class GitHubError(RuntimeError):
+    def __init__(self, message: str, status: int = 0):
+        super().__init__(message)
+        self.status = status
+
+
+@dataclass
+class GitHub:
+    token: str
+
+    def _req(self, method: str, path: str, **kw) -> httpx.Response:
+        headers = {
+            "Authorization": f"Bearer {self.token}",
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "asf-platform",
+        }
+        try:
+            r = httpx.request(method, API + path, headers=headers, timeout=60, **kw)
+        except httpx.HTTPError as e:
+            raise GitHubError("GitHub is unreachable") from e
+        if r.status_code >= 400:
+            msg = ""
+            try:
+                msg = r.json().get("message", "")
+            except ValueError:
+                pass
+            raise GitHubError(f"GitHub {r.status_code}: {msg}", r.status_code)
+        return r
+
+    def get(self, path: str, **params) -> dict | list:
+        return self._req("GET", path, params=params).json()
+
+    def post(self, path: str, body: dict) -> dict:
+        return self._req("POST", path, json=body).json()
+
+    def patch(self, path: str, body: dict) -> dict:
+        return self._req("PATCH", path, json=body).json()
+
+    # ---------------------------------------------------------------- identity & repos
+    def whoami(self) -> dict:
+        return self.get("/user")
+
+    def list_repos(self, page: int = 1) -> list[dict]:
+        return self.get("/user/repos", per_page=100, page=page, sort="pushed")
+
+    def repo(self, full_name: str) -> dict:
+        return self.get(f"/repos/{full_name}")
+
+    def branch_protected(self, full_name: str, branch: str) -> bool:
+        try:
+            return bool(self.get(f"/repos/{full_name}/branches/{branch}").get("protected"))
+        except GitHubError:
+            return True  # unknown -> treat as protected
+
+    # ---------------------------------------------------------------- discovery
+    def discover(self, full_name: str) -> dict:
+        repo = self.repo(full_name)
+        branch = repo["default_branch"]
+        head = self.get(f"/repos/{full_name}/commits/{branch}")
+        tree = self.get(f"/repos/{full_name}/git/trees/{head['sha']}", recursive="1")
+        paths = [t["path"] for t in tree.get("tree", []) if t["type"] == "blob"]
+        languages = self.get(f"/repos/{full_name}/languages")
+        markers = {
+            "package.json": "Node.js", "requirements.txt": "Python", "pyproject.toml": "Python", "go.mod": "Go",
+            "pom.xml": "Java (Maven)", "build.gradle": "Java/Kotlin (Gradle)", "composer.json": "PHP", "Gemfile": "Ruby",
+            "Cargo.toml": "Rust", "Dockerfile": "Docker", "docker-compose.yml": "Docker Compose",
+            "next.config.js": "Next.js", "next.config.mjs": "Next.js", "angular.json": "Angular", "pubspec.yaml": "Flutter",
+        }
+        stack = sorted({v for p in paths for k, v in markers.items() if p.endswith(k)})
+        ci = [p for p in paths if p.startswith(".github/workflows/") or p in (".gitlab-ci.yml", "Jenkinsfile")]
+        tests = [p for p in paths if "test" in p.lower()][:200]
+        migrations = [p for p in paths if "migration" in p.lower()][:200]
+        readme = ""
+        for cand in ("README.md", "readme.md", "README"):
+            if cand in paths:
+                readme = self.read_file(full_name, cand, head["sha"])[:6000]
+                break
+        return {
+            "full_name": full_name,
+            "default_branch": branch,
+            "baseline_sha": head["sha"],
+            "baseline_message": head["commit"]["message"][:300],
+            "file_count": len(paths),
+            "languages": languages,
+            "stack": stack,
+            "ci": ci,
+            "tests": tests,
+            "migrations": migrations,
+            "paths": paths[:3000],
+            "readme": readme,
+            "private": repo.get("private", True),
+            "permissions": repo.get("permissions", {}),
+        }
+
+    def read_file(self, full_name: str, path: str, ref: str) -> str:
+        data = self.get(f"/repos/{full_name}/contents/{path}", ref=ref)
+        if isinstance(data, dict) and data.get("encoding") == "base64" and data.get("size", 0) <= MAX_FILE_BYTES:
+            return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
+        return ""
+
+    # ---------------------------------------------------------------- publication
+    def publish(self, full_name: str, base_branch: str, new_branch: str, files: dict[str, str],
+                message: str, pr_title: str, pr_body: str) -> dict:
+        if not new_branch.startswith("asf/"):
+            raise GitHubError("Autonomous publication may only create asf/* feature branches")
+        base = self.get(f"/repos/{full_name}/git/ref/heads/{base_branch}")
+        base_sha = base["object"]["sha"]
+        base_commit = self.get(f"/repos/{full_name}/git/commits/{base_sha}")
+        entries = []
+        for path, content in sorted(files.items()):
+            blob = self.post(f"/repos/{full_name}/git/blobs", {"content": content, "encoding": "utf-8"})
+            entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
+        tree = self.post(f"/repos/{full_name}/git/trees", {"base_tree": base_commit["tree"]["sha"], "tree": entries})
+        commit = self.post(f"/repos/{full_name}/git/commits",
+                           {"message": message, "tree": tree["sha"], "parents": [base_sha]})
+        try:
+            self.post(f"/repos/{full_name}/git/refs", {"ref": f"refs/heads/{new_branch}", "sha": commit["sha"]})
+        except GitHubError as e:
+            if e.status != 422:
+                raise
+            self.patch(f"/repos/{full_name}/git/refs/heads/{new_branch}", {"sha": commit["sha"], "force": False})
+        try:
+            pr = self.post(f"/repos/{full_name}/pulls",
+                           {"title": pr_title, "head": new_branch, "base": base_branch, "body": pr_body, "draft": False})
+        except GitHubError as e:
+            if e.status != 422:
+                raise
+            prs = self.get(f"/repos/{full_name}/pulls", head=f"{full_name.split('/')[0]}:{new_branch}", state="open")
+            pr = prs[0] if prs else {"number": 0, "html_url": "", "state": "unknown"}
+        return {"base_sha": base_sha, "commit_sha": commit["sha"], "pr_number": pr.get("number", 0),
+                "pr_url": pr.get("html_url", ""), "pr_state": pr.get("state", "open")}
+
+    def checks(self, full_name: str, sha: str) -> dict:
+        data = self.get(f"/repos/{full_name}/commits/{sha}/check-runs", per_page=100)
+        runs = data.get("check_runs", [])
+        return {
+            "total": len(runs),
+            "runs": [{"name": r["name"], "status": r["status"], "conclusion": r.get("conclusion")} for r in runs],
+        }

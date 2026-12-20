@@ -1,0 +1,59 @@
+from functools import lru_cache
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Runtime configuration. Every secret comes from the environment, never from source."""
+
+    model_config = SettingsConfigDict(env_prefix="ASF_", env_file=".env", extra="ignore")
+
+    env: str = "development"
+    app_name: str = "Autonomous Solutions Factory"
+    public_url: str = "http://localhost:3000"
+    database_url: str = "postgresql+psycopg://asf:asf@localhost:5432/asf"
+    redis_url: str = "redis://localhost:6379/0"
+
+    # Security
+    secret_key: str = Field(default="dev-only-change-me-dev-only-change-me", min_length=32)
+    encryption_key: str = ""  # Fernet key for credentials at rest; derived from secret_key when empty
+    access_token_minutes: int = 60 * 8
+    cookie_secure: bool = False
+    allow_signup: bool = False
+    cors_origins: str = ""
+
+    # Bootstrap platform owner (only used when no users exist)
+    bootstrap_email: str = ""
+    bootstrap_password: str = ""
+    bootstrap_org: str = "Aadhi"
+
+    # Model gateway (platform default; tenants may bring their own key)
+    model_provider: str = "none"  # none | anthropic | openai | ollama
+    model_name: str = ""
+    model_api_key: str = ""
+    model_base_url: str = ""
+
+    # Execution limits
+    task_lease_seconds: int = 1800
+    max_task_attempts: int = 3
+    max_correction_cycles: int = 2
+    sandbox_timeout_seconds: int = 120
+    artifact_dir: str = "/data/artifacts"
+    max_upload_mb: int = 25
+
+    # Rate limits (requests per minute per IP)
+    rate_limit_auth: int = 20
+    rate_limit_api: int = 600
+
+    @property
+    def is_production(self) -> bool:
+        return self.env == "production"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    s = Settings()
+    if s.is_production and s.secret_key.startswith("dev-only"):
+        raise RuntimeError("ASF_SECRET_KEY must be set in production")
+    return s
