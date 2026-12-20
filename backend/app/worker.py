@@ -16,7 +16,7 @@ from sqlalchemy import update
 from .config import get_settings
 from .db import SessionLocal
 from .logging_setup import configure_logging
-from .models import Task
+from .models import BackgroundJob, Task
 from .services import jobs, orchestrator, runtime
 
 log = logging.getLogger("asf.worker")
@@ -29,6 +29,14 @@ def _heartbeat(task_id: str, done: threading.Event) -> None:
         with SessionLocal() as db:
             db.execute(update(Task).where(Task.id == task_id, Task.status == "running")
                        .values(lease_until=datetime.now(timezone.utc) + timedelta(seconds=lease)))
+            db.commit()
+
+
+def _job_heartbeat(job_id: str, done: threading.Event) -> None:
+    while not done.wait(60):
+        with SessionLocal() as db:
+            db.execute(update(BackgroundJob).where(BackgroundJob.id == job_id, BackgroundJob.status == "running")
+                       .values(lease_until=datetime.now(timezone.utc) + timedelta(minutes=10)))
             db.commit()
 
 
@@ -53,7 +61,12 @@ def run_once() -> bool:
         if job:
             did = True
             log.info("job.start", extra={"job": job.kind, "id": job.id})
-            jobs.run(db, job)
+            done = threading.Event()
+            threading.Thread(target=_job_heartbeat, args=(job.id, done), daemon=True).start()
+            try:
+                jobs.run(db, job)
+            finally:
+                done.set()
     return did
 
 

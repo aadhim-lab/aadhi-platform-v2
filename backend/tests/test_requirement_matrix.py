@@ -24,6 +24,17 @@ def drain(max_steps=400):
             return
 
 
+def analyse(client, pid) -> dict:
+    """Analyse, and when a model refinement is queued, run it so planning sees the final analysis."""
+    r = client.post(f"/api/v1/projects/{pid}/analyse")
+    assert r.status_code == 200, r.text
+    if r.json()["analysis"].get("refining"):
+        drain(5)
+    a = client.get(f"/api/v1/projects/{pid}").json()["analysis"]
+    assert not a.get("refining")
+    return a
+
+
 @pytest.fixture()
 def stubs(monkeypatch):
     model_srv, model_url = stub_model.start()
@@ -54,13 +65,12 @@ def _connect_repo(client):
 
 
 def _analyse_plan_approve(client, pid):
-    a = client.post(f"/api/v1/projects/{pid}/analyse")
-    assert a.status_code == 200, a.text
+    a = analyse(client, pid)
     plan = client.post(f"/api/v1/projects/{pid}/plan")
     assert plan.status_code == 200, plan.text
     ap = [x for x in client.get("/api/v1/approvals?status=pending").json() if x["project_id"] == pid and x["kind"] == "scope"][0]
     assert client.post(f"/api/v1/approvals/{ap['id']}/decide", json={"decision": "approved"}).status_code == 200
-    return a.json()["analysis"]
+    return a
 
 
 def _run_to_completion(client, pid):
@@ -180,7 +190,7 @@ def test_enhancement_and_defect_require_a_repository(client, stubs):
     for kind in ("enhancement", "defect"):
         pid = client.post("/api/v1/projects", json={"name": f"Change {kind}", "kind": kind,
                                                     "requirement": "Add CSV export to the reports page of our app."}).json()["id"]
-        client.post(f"/api/v1/projects/{pid}/analyse")
+        analyse(client, pid)
         r = client.post(f"/api/v1/projects/{pid}/plan")
         assert r.status_code == 409 and "repository" in r.json()["detail"]
         # selecting a repository afterwards unblocks planning
@@ -192,7 +202,7 @@ def test_enhancement_and_defect_require_a_repository(client, stubs):
 def test_vague_requirement_reports_gaps(client, stubs):
     _org(client, "Vague Org", "vague@example.com", stubs)
     pid = client.post("/api/v1/projects", json={"name": "Idea", "requirement": "I want an app for my business to make more money."}).json()["id"]
-    a = client.post(f"/api/v1/projects/{pid}/analyse").json()["analysis"]
+    a = analyse(client, pid)
     assert a["completeness"]["score"] < 70
     assert a.get("gaps") or a.get("questions") or a["completeness"].get("missing")
 
@@ -206,7 +216,7 @@ def test_large_programme_requirement(client, stubs):
            "notifications by SMS and email, multi-branch support, data retention policies, HIPAA compliance, "
            "99.9% availability and deployment on Kubernetes in AWS. Acceptance: a patient can book, attend and pay for a visit.")
     pid = client.post("/api/v1/projects", json={"name": "HMS", "requirement": req}).json()["id"]
-    a = client.post(f"/api/v1/projects/{pid}/analyse").json()["analysis"]
+    a = analyse(client, pid)
     assert a["recommended_mode"] in ("programme", "agent_team")
     plan = client.post(f"/api/v1/projects/{pid}/plan").json()
     assert plan["tasks"] >= 14
@@ -235,7 +245,7 @@ def test_requirement_from_uploaded_document(client, stubs, name, data):
     pid = client.post("/api/v1/projects", json={"name": "From document"}).json()["id"]
     r = client.post(f"/api/v1/projects/{pid}/uploads", files={"file": (name, data, "application/octet-stream")})
     assert r.status_code == 201, r.text
-    a = client.post(f"/api/v1/projects/{pid}/analyse").json()["analysis"]
+    a = analyse(client, pid)
     assert a["completeness"]["score"] > 0
     reqs = client.get(f"/api/v1/projects/{pid}/requirements").json()
     assert any("leave" in (x.get("content") or "").lower() for x in reqs)
@@ -246,7 +256,7 @@ def test_requirement_from_uploaded_document(client, stubs, name, data):
 def test_rejected_scope_cannot_start_then_replan(client, stubs):
     _org(client, "Reject Org", "reject@example.com", stubs)
     pid = client.post("/api/v1/projects", json={"name": "Rejected scope", "requirement": SCENARIOS[0].values[1]}).json()["id"]
-    client.post(f"/api/v1/projects/{pid}/analyse")
+    analyse(client, pid)
     client.post(f"/api/v1/projects/{pid}/plan")
     ap = [x for x in client.get("/api/v1/approvals?status=pending").json() if x["project_id"] == pid][0]
     assert client.post(f"/api/v1/approvals/{ap['id']}/decide", json={"decision": "rejected", "comment": "Too big"}).status_code == 200

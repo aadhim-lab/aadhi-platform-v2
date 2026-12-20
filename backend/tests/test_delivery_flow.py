@@ -27,6 +27,9 @@ def _setup_project(client, org, email):
     pid = client.post("/api/v1/projects", json={"name": "Acme CRM", "requirement": REQ}).json()["id"]
     a = client.post(f"/api/v1/projects/{pid}/analyse").json()["analysis"]
     assert a["completeness"]["score"] > 50
+    if a.get("refining"):  # a model is available: the refinement runs as a background job
+        drain(5)
+        assert not client.get(f"/api/v1/projects/{pid}").json()["analysis"].get("refining")
     plan = client.post(f"/api/v1/projects/{pid}/plan").json()
     assert plan["tasks"] >= 10
     assert client.post(f"/api/v1/projects/{pid}/start").status_code == 409  # scope not yet approved

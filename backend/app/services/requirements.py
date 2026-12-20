@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import re
 
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from .model_gateway import ModelError, ModelUnavailable, complete_json
@@ -245,11 +246,14 @@ architecture ({style, frontend, backend, database, hosting, rationale}), open_qu
 Only include information present in or directly implied by the requirement; put guesses in assumptions."""
 
 
-def analyse(db: Session, tenant_id: str, text: str, kind: str, name: str, repo_summary: str = "") -> tuple[dict, dict | None]:
+def analyse(db: Session, tenant_id: str, text: str, kind: str, name: str, repo_summary: str = "",
+            use_model: bool = True) -> tuple[dict, dict | None]:
     """Return (analysis, usage). usage is None for the rule engine."""
     base = rules_analysis(text, kind, name)
     usage = None
     try:
+        if not use_model:
+            raise ModelUnavailable("rules only")
         prompt = (f"Project type: {kind}\nProject name: {name}\n"
                   + (f"Existing repository discovery:\n{repo_summary}\n" if repo_summary else "")
                   + f"Requirement:\n<<<\n{text[:60000]}\n>>>\n\n{_SCHEMA_HINT}")
@@ -263,7 +267,8 @@ def analyse(db: Session, tenant_id: str, text: str, kind: str, name: str, repo_s
         usage = {"model": out.model, "tokens_in": out.tokens_in, "tokens_out": out.tokens_out, "cost_usd": out.cost_usd}
         base = merged
     except (ModelUnavailable, ModelError) as e:
-        base["engine_note"] = str(e)
+        if use_model:
+            base["engine_note"] = str(e)
     base["completeness"] = completeness(base)
     mode, why = recommend_mode(base["required_capabilities"], len(base.get("functional", [])), kind)
     base["recommended_mode"] = mode
@@ -285,3 +290,36 @@ def default_architecture(a: dict, kind: str) -> dict:
         "hosting": ", ".join(a.get("infrastructure", [])) or "Docker Compose on VPS / any container platform",
         "rationale": "Proven, maintainable stack with strong typing, OpenAPI contracts and container portability.",
     }
+
+
+def requirement_text(db: Session, proj) -> str:
+    from ..models import ProjectRequirement
+
+    reqs = db.scalars(select(ProjectRequirement).where(ProjectRequirement.project_id == proj.id)
+                      .order_by(ProjectRequirement.created_at)).all()
+    parts = []
+    for r in reqs:
+        if r.source == "url":
+            parts.append(f"Reference URL: {r.reference}")
+        elif r.source == "file":
+            parts.append(f"From document {r.reference}:\n{r.content}")
+        else:
+            parts.append(r.content)
+    return "\n\n".join(x for x in parts if x.strip())
+
+
+def repo_summary(db: Session, proj) -> str:
+    from ..models import Repository
+
+    if proj.repository_id:
+        repo = db.get(Repository, proj.repository_id)
+        if repo and repo.discovery:
+            d = repo.discovery
+            return f"{repo.full_name}: stack {d.get('stack')}, languages {list((d.get('languages') or {}).keys())}"
+    return ""
+
+
+def apply_analysis(proj, analysis: dict) -> None:
+    proj.analysis = analysis
+    proj.completeness = analysis["completeness"]["score"]
+    proj.mode = analysis["recommended_mode"]

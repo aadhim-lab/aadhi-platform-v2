@@ -67,7 +67,8 @@ function ProjectView() {
         <span className="spacer" />
         {can("projects.edit") && <button className="btn" onClick={() => setAddReq(true)}><Plus size={16} /> Add input</button>}
         {can("projects.edit") && btn(["draft", "analysed", "planned", "approved"].includes(p.status), "/analyse", p.status === "draft" ? "Analyse" : "Re-analyse", Wand2)}
-        {can("projects.edit") && btn(["analysed", "planned"].includes(p.status), "/plan", p.status === "planned" ? "Re-plan" : "Plan & form team", ClipboardList, p.status === "analysed" ? "primary" : "")}
+        {can("projects.edit") && btn(["analysed", "planned"].includes(p.status) && !p.analysis?.refining, "/plan", p.status === "planned" ? "Re-plan" : "Plan & form team", ClipboardList, p.status === "analysed" ? "primary" : "")}
+        {can("projects.edit") && btn(p.status === "analysed" && !!p.analysis?.refining, "/plan?use_rules=true", "Plan now with rules", ClipboardList)}
         {can("workflow.run") && btn(p.status === "approved", "/start", "Start execution", Play, "primary")}
         {can("workflow.run") && btn(["running", "blocked"].includes(p.status), "/pause", "Pause", Pause)}
         {can("workflow.run") && btn(["paused", "blocked"].includes(p.status), "/resume", "Resume", RotateCcw, "primary")}

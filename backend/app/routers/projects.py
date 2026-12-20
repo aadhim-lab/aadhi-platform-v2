@@ -33,8 +33,8 @@ from ..models import (
     Tenant,
     UsageRecord,
 )
-from ..services import planner, requirements, storage
-from ..services.runtime import record_usage
+from ..services import model_gateway, planner, requirements, storage
+from ..services.orchestrator import enqueue_job
 
 router = APIRouter(prefix="/projects", tags=["projects"])
 
@@ -251,56 +251,50 @@ def _scope_changed(db: Session, proj: Project, p: Principal) -> None:
 
 
 # --------------------------------------------------------------------------------------- analysis & planning
-def _requirement_text(db: Session, proj: Project) -> str:
-    reqs = db.scalars(select(ProjectRequirement).where(ProjectRequirement.project_id == proj.id)
-                      .order_by(ProjectRequirement.created_at)).all()
-    parts = []
-    for r in reqs:
-        if r.source == "url":
-            parts.append(f"Reference URL: {r.reference}")
-        elif r.source == "file":
-            parts.append(f"From document {r.reference}:\n{r.content}")
-        else:
-            parts.append(r.content)
-    return "\n\n".join(x for x in parts if x.strip())
-
-
 @router.post("/{project_id}/analyse")
 def analyse(project_id: str, p: Principal = Depends(require("projects.edit")), db: Session = Depends(get_db)):
+    """Instant rule-based analysis; a model refinement runs in the background when a model is available."""
     proj = get_project_for(db, p, project_id)
     if proj.status in ("running",):
         raise HTTPException(409, "Pause execution before re-analysing")
-    text = _requirement_text(db, proj)
+    text = requirements.requirement_text(db, proj)
     if len(text.strip()) < 20:
         raise HTTPException(422, "Add a requirement (at least a few sentences) before analysis")
-    repo_summary = ""
-    if proj.repository_id:
-        repo = db.get(Repository, proj.repository_id)
-        if repo and repo.discovery:
-            d = repo.discovery
-            repo_summary = f"{repo.full_name}: stack {d.get('stack')}, languages {list((d.get('languages') or {}).keys())}"
-    analysis, usage = requirements.analyse(db, p.tenant_id, text, proj.kind, proj.name, repo_summary)
-    if usage:
-        record_usage(db, proj, None, usage["model"], usage["tokens_in"], usage["tokens_out"], usage["cost_usd"])
-    proj.analysis = analysis
-    proj.completeness = analysis["completeness"]["score"]
-    proj.mode = analysis["recommended_mode"]
+    analysis, _ = requirements.analyse(db, p.tenant_id, text, proj.kind, proj.name,
+                                       requirements.repo_summary(db, proj), use_model=False)
+    try:
+        model_gateway.resolve_chain(db, p.tenant_id, "general")
+        model_ready = True
+    except model_gateway.ModelUnavailable as e:
+        model_ready = False
+        analysis["engine_note"] = str(e)
+    if model_ready:
+        analysis["refining"] = True
+        job = enqueue_job(db, p.tenant_id, "analyse", {}, project_id=proj.id, max_attempts=2)
+        analysis["refine_job"] = job.id
+    requirements.apply_analysis(proj, analysis)
     proj.status = "analysed"
     audit.record(db, "project.analysed", resource_type="project", resource_id=proj.id,
-                 data={"engine": analysis.get("engine"), "completeness": proj.completeness}, **p.audit_kwargs())
+                 data={"engine": analysis.get("engine"), "completeness": proj.completeness, "refining": model_ready},
+                 **p.audit_kwargs())
     db.commit()
     return {"analysis": analysis, "project": project_summary(db, proj)}
 
 
 @router.post("/{project_id}/plan")
-def plan(project_id: str, p: Principal = Depends(require("projects.edit")), db: Session = Depends(get_db)):
+def plan(project_id: str, use_rules: bool = False, p: Principal = Depends(require("projects.edit")), db: Session = Depends(get_db)):
     proj = get_project_for(db, p, project_id)
     if proj.status not in ("analysed", "planned", "approved"):
         raise HTTPException(409, "Analyse the requirement before planning (and pause any execution)")
+    if (proj.analysis or {}).get("refining") and not use_rules:
+        raise HTTPException(409, "The AI model is still refining the analysis. Plan when it finishes, "
+                                 "or plan now with the rule-based analysis.")
     if proj.kind in ("enhancement", "defect") and not proj.repository_id:
         what = "an enhancement" if proj.kind == "enhancement" else "a defect fix"
         raise HTTPException(409, f"Planning {what} needs the existing code. Connect GitHub under Integrations, "
                                  "then select the repository on this project.")
+    if (proj.analysis or {}).get("refining"):
+        proj.analysis = {**proj.analysis, "refining": False, "refine_skipped": True}
     result = planner.materialise_plan(db, proj)
     a = proj.analysis or {}
     comp = a.get("completeness", {})

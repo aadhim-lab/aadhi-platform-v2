@@ -236,7 +236,36 @@ def health_check(db: Session, job: BackgroundJob) -> dict:
     return dep.health
 
 
-HANDLERS = {"capture": capture, "publish": publish, "health_check": health_check}
+def analyse_job(db: Session, job: BackgroundJob) -> dict:
+    """Refine a project's rule-based analysis with the model chain (local model first)."""
+    from . import requirements
+    from .runtime import record_usage
+
+    project = db.get(Project, job.project_id)
+    if project is None or not (project.analysis or {}).get("refining"):
+        return {"skipped": "analysis no longer waiting for refinement"}
+    text = requirements.requirement_text(db, project)
+    analysis, usage = requirements.analyse(db, project.tenant_id, text, project.kind, project.name,
+                                           requirements.repo_summary(db, project))
+    db.refresh(project)
+    if not (project.analysis or {}).get("refining") or project.status != "analysed":
+        return {"skipped": "project was planned before refinement finished"}
+    analysis["refining"] = False
+    if usage:
+        record_usage(db, project, None, usage["model"], usage["tokens_in"], usage["tokens_out"], usage["cost_usd"])
+    requirements.apply_analysis(project, analysis)
+    audit.record(db, "project.analysis_refined", tenant_id=project.tenant_id, actor_label="asf:analyst",
+                 resource_type="project", resource_id=project.id, correlation_id=project.correlation_id,
+                 data={"engine": analysis.get("engine"), "completeness": project.completeness})
+    ok = str(analysis.get("engine", "")).startswith("model:")
+    audit.notify(db, project.tenant_id,
+                 f"Analysis ready for {project.name}" if ok else f"Model analysis unavailable for {project.name}; using rules",
+                 analysis.get("engine_note", "") if not ok else f"Refined by {analysis['engine'][6:]}",
+                 link=f"/projects/{project.id}", kind="success" if ok else "info")
+    return {"engine": analysis.get("engine")}
+
+
+HANDLERS = {"capture": capture, "publish": publish, "health_check": health_check, "analyse": analyse_job}
 
 
 def _friendly_error(e: Exception) -> str:

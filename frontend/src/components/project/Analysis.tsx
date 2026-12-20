@@ -14,7 +14,8 @@ export default function Analysis({ project }: { project: any }) {
     <ul className="clean">{items.slice(0, 25).map((x, i) => <li key={i} className="small">{typeof x === "string" ? x : x.text}</li>)}</ul>;
   return (
     <div className="col" style={{ gap: 16 }}>
-      {a.engine === "rules" && <Alert kind="warn">Analysed with the built-in rule engine because no AI model is configured{a.engine_note ? ` (${a.engine_note})` : ""}. Configure a model under Integrations for deeper analysis.</Alert>}
+      {a.refining && <Alert kind="info">The AI model is refining this analysis (local open-weight model first; on CPU this can take several minutes). This page updates by itself, and you'll get a notification when it's ready. You can also plan now with the rule-based analysis.</Alert>}
+      {a.engine === "rules" && !a.refining && !a.refine_skipped && <Alert kind="warn">Analysed with the built-in rule engine because no AI model is configured{a.engine_note ? ` (${a.engine_note})` : ""}. Configure a model under Integrations for deeper analysis.</Alert>}
       <div className="grid" style={{ gridTemplateColumns: "minmax(0,1fr) minmax(0,2fr)" }}>
         <Card title="Requirement completeness" icon={<Target size={16} />}>
           <div className="row" style={{ gap: 18 }}>

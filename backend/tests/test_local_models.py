@@ -107,3 +107,30 @@ def test_local_model_gets_a_repair_retry_before_falling_back(monkeypatch):
     monkeypatch.setattr(mg, "resolve_chain", lambda db, t, role="general": [mg.ProviderConfig("ollama", "m", "", "u", "local")])
     res = mg.complete_json(None, None, "sys", "prompt", role="code")
     assert res.data == {"ok": True} and calls == [("local", False), ("local", True)]
+
+
+def test_analysis_is_instant_and_refined_in_background(client, monkeypatch):
+    from tests.conftest import register
+
+    srv, url = stub_model.start()
+    try:
+        _local(monkeypatch, url.removesuffix("/v1"))
+        register(client, "Async Org", "async@example.com")
+        req = "Build a CRM for a sales team to track leads and deals. Login with roles. Acceptance: pipeline value per stage."
+        pid = client.post("/api/v1/projects", json={"name": "Async CRM", "requirement": req}).json()["id"]
+        a = client.post(f"/api/v1/projects/{pid}/analyse").json()["analysis"]
+        assert a["engine"] == "rules" and a["refining"] is True
+        r = client.post(f"/api/v1/projects/{pid}/plan")
+        assert r.status_code == 409 and "refining" in r.json()["detail"]
+        drain(5)
+        a = client.get(f"/api/v1/projects/{pid}").json()["analysis"]
+        assert a["engine"] == "model:qwen3:14b" and not a["refining"]
+        assert any("Analysis ready" in n["title"] for n in client.get("/api/v1/notifications").json()["items"])
+        # re-analyse, then plan straight away with the rule-based analysis
+        client.post(f"/api/v1/projects/{pid}/analyse")
+        assert client.post(f"/api/v1/projects/{pid}/plan?use_rules=true").status_code == 200
+        drain(5)  # the late refinement must not overwrite the analysis the plan was built from
+        a = client.get(f"/api/v1/projects/{pid}").json()["analysis"]
+        assert a["engine"] == "rules" and a.get("refine_skipped")
+    finally:
+        srv.shutdown()
