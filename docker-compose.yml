@@ -1,0 +1,43 @@
+# Local development / evaluation stack: builds images from source.
+# Usage: cp .env.example .env && docker compose up --build  ->  http://localhost:3000
+x-asf-env: &asf-env
+  ASF_ENV: development
+  ASF_PUBLIC_URL: http://localhost:3000
+  ASF_DATABASE_URL: postgresql+psycopg://asf:${POSTGRES_PASSWORD:-asf}@postgres:5432/asf
+  ASF_REDIS_URL: redis://redis:6379/0
+  ASF_SECRET_KEY: ${ASF_SECRET_KEY:-dev-only-change-me-dev-only-change-me}
+  ASF_ENCRYPTION_KEY: ${ASF_ENCRYPTION_KEY:-}
+  ASF_BOOTSTRAP_EMAIL: ${ASF_BOOTSTRAP_EMAIL:-owner@example.com}
+  ASF_BOOTSTRAP_PASSWORD: ${ASF_BOOTSTRAP_PASSWORD:-}
+  ASF_MODEL_PROVIDER: ${ASF_MODEL_PROVIDER:-none}
+  ASF_MODEL_API_KEY: ${ASF_MODEL_API_KEY:-}
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: asf, POSTGRES_DB: asf, POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-asf}" }
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck: { test: ["CMD-SHELL", "pg_isready -U asf"], interval: 5s, retries: 20 }
+  redis:
+    image: redis:7-alpine
+    healthcheck: { test: ["CMD", "redis-cli", "ping"], interval: 5s, retries: 20 }
+  api:
+    build: { context: backend, dockerfile: Dockerfile }
+    environment: *asf-env
+    volumes: [artifacts:/data/artifacts]
+    depends_on: { postgres: { condition: service_healthy }, redis: { condition: service_healthy } }
+    ports: ["8000:8000"]
+  worker:
+    build: { context: backend, dockerfile: Dockerfile.worker }
+    environment: *asf-env
+    volumes: [artifacts:/data/artifacts]
+    shm_size: "512m"
+    depends_on: { api: { condition: service_healthy } }
+  web:
+    build: { context: frontend, args: { API_ORIGIN: "http://api:8000" } }
+    depends_on: { api: { condition: service_healthy } }
+    ports: ["3000:3000"]
+
+volumes:
+  pgdata:
+  artifacts:

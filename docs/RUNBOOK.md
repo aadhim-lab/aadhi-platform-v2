@@ -1,0 +1,61 @@
+# Operations runbook
+
+## Production topology
+
+- Host: Hostinger VPS `srv1148803` (72.61.64.66), Ubuntu 24.04 with Docker and Traefik.
+- Docker Manager project **`asf`**, network `asf-net`, compose file `deploy/docker-compose.prod.yml`.
+- Traefik (project `traefik`, shared) terminates TLS with Let's Encrypt for `intelliaadhi.io` and `www.intelliaadhi.io`. ASF publishes no host ports.
+- Other projects on the host are untouched; ASF uses its own network and volumes.
+- DNS: `A @ → 72.61.64.66`, `CNAME www → intelliaadhi.io`.
+
+## Configuration
+
+All secrets are passed as environment variables to the Docker Manager project (see `.env.example`). Nothing secret is stored in the repository. Rotating `ASF_SECRET_KEY` signs everyone out. **Never rotate `ASF_ENCRYPTION_KEY` without re-encrypting stored credentials**: integrations would have to be re-entered.
+
+## Deploy / upgrade
+
+1. Merge to the branch the image tag tracks; CI builds and pushes `api`, `worker`, `web` images (tags: branch name, `sha-<commit>`, `latest` on main).
+2. In Docker Manager, update project `asf` (or redeploy the compose with `ASF_IMAGE_TAG=sha-<commit>` to pin).
+3. The `api` container runs `alembic upgrade head` before serving. Watch `api` logs for `Running upgrade` and the health check turning healthy.
+4. Verify: `curl -fsS https://intelliaadhi.io/api/v1/readyz` returns HTTP 200 with `"status":"ok"`; sign in; open a project.
+
+## Rollback
+
+- Application: redeploy with the previous `ASF_IMAGE_TAG=sha-<previous commit>`.
+- Migrations are forward-only in production. If a release must be reverted after a migration, restore the pre-deploy backup (below) and redeploy the previous tag.
+
+## Backup
+
+The `backup` service writes `/backups/asf-YYYYmmdd-HHMMSS.dump` (custom format) daily and deletes dumps older than `BACKUP_RETENTION_DAYS`. Take an on-demand backup before risky changes:
+
+```bash
+docker exec asf-backup-1 sh -c 'pg_dump -Fc -f /backups/asf-manual-$(date +%s).dump && ls -l /backups'
+```
+
+Copy dumps off the host regularly (e.g. `docker cp asf-backup-1:/backups ./asf-backups`), because a volume on the same VPS does not protect against host loss.
+
+## Restore
+
+```bash
+docker stop asf-api-1 asf-worker-1
+docker exec -it asf-backup-1 sh -c 'pg_restore --clean --if-exists -d asf /backups/<file>.dump'
+docker start asf-api-1 asf-worker-1
+```
+
+Artifacts (`artifacts` volume) hold generated files and screenshots; back them up with `docker run --rm -v asf_artifacts:/a -v $PWD:/o alpine tar czf /o/artifacts.tgz -C /a .`.
+
+## Health and diagnosis
+
+| Check | Where |
+|---|---|
+| Liveness | `GET /api/v1/healthz` (container health check) |
+| Readiness (DB + Redis) | `GET /api/v1/readyz` |
+| Logs | JSON lines on stdout; `docker logs asf-api-1` / `asf-worker-1` |
+| Stuck tasks | Leases expire after 30 min and are reclaimed automatically; Workspace → task → Retry |
+| Audit trail | Admin → Audit |
+
+## Incidents
+
+- **Model provider outage**: tasks block with the provider error; retry from the task once the provider recovers, or switch provider in Integrations.
+- **Worker crash**: restart policy brings it back; in-flight tasks are reclaimed after lease expiry.
+- **Certificate issues**: check `traefik` logs; DNS must point at 72.61.64.66 and ports 80/443 must be reachable.

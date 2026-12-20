@@ -71,7 +71,7 @@ def resolve_provider(db: Session | None, tenant_id: str | None) -> ProviderConfi
             s.model_provider, s.model_name or DEFAULT_MODELS.get(s.model_provider, ""), s.model_api_key,
             s.model_base_url, "platform",
         )
-    raise ModelUnavailable("No model provider is configured. Add one under Administration → Models.")
+    raise ModelUnavailable("No model provider is configured. Add one under Integrations → AI model providers.")
 
 
 def estimate_cost(model: str, tokens_in: int, tokens_out: int) -> float:
