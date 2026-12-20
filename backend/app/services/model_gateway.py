@@ -203,7 +203,8 @@ def _ollama(cfg: ProviderConfig, system: str, prompt: str, max_tokens: int, json
         "model": cfg.model,
         "stream": False,
         "messages": [{"role": "system", "content": system}, {"role": "user", "content": prompt}],
-        "options": {"num_ctx": s.local_model_context, "num_predict": max_tokens, "temperature": 0.2},
+        "options": {"num_ctx": s.local_model_context, "num_predict": _output_budget(system + prompt, max_tokens),
+                    "temperature": 0.2},
         "keep_alive": "30m",
     }
     if json_mode:
@@ -214,6 +215,8 @@ def _ollama(cfg: ProviderConfig, system: str, prompt: str, max_tokens: int, json
     t0 = time.monotonic()
     try:
         r = httpx.post(f"{base}/api/chat", json=body, headers=headers, timeout=s.local_model_timeout_seconds)
+    except httpx.TimeoutException as e:
+        raise ModelError(f"Local model {cfg.model} timed out after {s.local_model_timeout_seconds // 60} min") from e
     except httpx.HTTPError as e:
         raise ModelError("Local model server unreachable") from e
     if r.status_code == 404:
@@ -226,6 +229,15 @@ def _ollama(cfg: ProviderConfig, system: str, prompt: str, max_tokens: int, json
     if data.get("done_reason") == "length":
         raise ModelError(f"Local model {cfg.model} ran out of output tokens")
     return Completion(text, cfg.model, "ollama", ti, to, 0.0, int((time.monotonic() - t0) * 1000))
+
+
+def estimate_tokens(text: str) -> int:
+    return len(text) // 3 + 1  # conservative for code-heavy prompts
+
+
+def _output_budget(prompt: str, max_tokens: int) -> int:
+    room = get_settings().local_model_context - estimate_tokens(prompt) - 256
+    return max(2048, min(max_tokens, room))
 
 
 def _call(cfg: ProviderConfig, system: str, prompt: str, max_tokens: int, effort: str, json_mode: bool = False) -> Completion:
@@ -258,7 +270,11 @@ def complete_json(db: Session | None, tenant_id: str | None, system: str, prompt
     attempts: list[str] = []
     last: Exception | None = None
     s = get_settings()
-    for cfg in chain:
+    too_big = estimate_tokens(system + prompt) > int(s.local_model_context * 0.8)
+    for idx, cfg in enumerate(chain):
+        if cfg.source == "local" and too_big and idx < len(chain) - 1:
+            attempts.append(f"{cfg.provider}/{cfg.model}: prompt too large for the local context window")
+            continue
         tries = max(1, s.local_model_attempts) if cfg.source == "local" else 1
         p = prompt
         for i in range(tries):
@@ -268,7 +284,7 @@ def complete_json(db: Session | None, tenant_id: str | None, system: str, prompt
             except (ModelError, ModelUnavailable) as e:
                 attempts.append(f"{cfg.provider}/{cfg.model} (try {i + 1}): {e}")
                 last = e
-                if "unreachable" in str(e) or "not installed" in str(e):
+                if any(w in str(e) for w in ("unreachable", "not installed", "timed out")):
                     break  # retrying the same local server will not help
                 p = (prompt + "\n\nYour previous answer could not be used (" + str(e) + "). Reply again with ONLY the "
                      "complete JSON object described above: no prose, no markdown fences, no truncation.")

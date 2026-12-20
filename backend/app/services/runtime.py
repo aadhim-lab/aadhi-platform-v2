@@ -80,7 +80,13 @@ def build_context(db: Session, project: Project, task: Task, include_files: bool
                 parts.append(f"### Existing file {path}\n```\n{content[:12000]}\n```")
     if include_files:
         used = 0
+        s = get_settings()
+        if s.local_model_url:
+            file_budget = min(file_budget, s.local_file_budget_chars)
         files = storage.read_workspace(project.tenant_id, project.id)
+        flagged = {str(d.get("file") or "").lstrip("./") for d in task.input_context.get("defects", [])} - {""}
+        if flagged:  # correction steps see the files the reviewer flagged first
+            files = dict(sorted(files.items(), key=lambda kv: (kv[0].lstrip("./") not in flagged, kv[0])))
         for path, content in files.items():
             if used + len(content) > file_budget:
                 parts.append(f"(workspace truncated; {len(files)} files total)")

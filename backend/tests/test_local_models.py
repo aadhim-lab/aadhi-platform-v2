@@ -134,3 +134,25 @@ def test_analysis_is_instant_and_refined_in_background(client, monkeypatch):
         assert a["engine"] == "rules" and a.get("refine_skipped")
     finally:
         srv.shutdown()
+
+
+def test_oversized_prompt_skips_local_when_a_fallback_exists(monkeypatch):
+    from app.services import model_gateway as mg
+
+    used = []
+
+    def fake_call(cfg, system, prompt, max_tokens, effort, json_mode=False):
+        used.append(cfg.source)
+        return mg.Completion('{"ok": 1}', cfg.model, cfg.provider, 1, 1, 0.0, 1)
+
+    monkeypatch.setattr(mg, "_call", fake_call)
+    chain = [mg.ProviderConfig("ollama", "m", "", "u", "local"), mg.ProviderConfig("anthropic", "c", "k", "", "platform")]
+    monkeypatch.setattr(mg, "resolve_chain", lambda db, t, role="general": chain)
+    res = mg.complete_json(None, None, "sys", "x" * 200_000, role="code")
+    assert used == ["platform"] and "too large" in res.attempts[0]
+    # with no other provider the local model still gets the job, with an output budget that fits its window
+    monkeypatch.setattr(mg, "resolve_chain", lambda db, t, role="general": chain[:1])
+    used.clear()
+    mg.complete_json(None, None, "sys", "x" * 200_000, role="code")
+    assert used == ["local"]
+    assert mg._output_budget("x" * 30_000, 32000) == get_settings().local_model_context - 10_001 - 256
