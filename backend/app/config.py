@@ -60,6 +60,14 @@ class Settings(BaseSettings):
     local_model_general: str = "qwen3:14b"  # requirement analysis, architecture, documentation
     local_model_context: int = 32768
     local_model_timeout_seconds: int = 3600
+    local_model_attempts: int = 2  # local tries (second one asks the model to repair its output) before any fallback
+
+    # Extra platform fallbacks, tried in this order after the primary platform provider (never for trial orgs)
+    openai_api_key: str = ""
+    openai_model: str = "gpt-4.1"
+    deepseek_api_key: str = ""
+    deepseek_model: str = "deepseek-chat"
+    deepseek_base_url: str = "https://api.deepseek.com/v1"
 
     # Execution limits
     task_lease_seconds: int = 1800

@@ -137,7 +137,7 @@ def call_agent(db: Session, project: Project, task: Task, prompt: str, max_token
         raise RuntimeError(str(e)) from e
     out = res.completion
     for skipped in res.attempts:
-        log(db, task, f"Fell back from {skipped}", level="warning", session_id=sess.id if task.agent_id else None)
+        log(db, task, f"Model attempt failed, trying next: {skipped}", level="warning", session_id=sess.id if task.agent_id else None)
     record_usage(db, project, task, out.model, out.tokens_in, out.tokens_out, out.cost_usd)
     if task.agent_id:
         sess.status, sess.model, sess.tokens_in, sess.tokens_out = "completed", out.model, out.tokens_in, out.tokens_out

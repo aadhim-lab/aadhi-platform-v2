@@ -55,7 +55,7 @@ def test_falls_back_to_org_key_when_local_output_is_unusable(client, monkeypatch
         assert all(t["status"] == "done" for t in tasks.values()), {k: t["status"] for k, t in tasks.items()}
         with SessionLocal() as db:
             msgs = db.scalars(select(AgentMessage.content).where(AgentMessage.project_id == pid)).all()
-        assert any("Fell back from ollama/broken-coder:1b" in m for m in msgs)
+        assert any("Model attempt failed, trying next: ollama/broken-coder:1b" in m for m in msgs)
         assert any("Model stub:" in m for m in msgs)  # the org's own model did the coding
     finally:
         srv.shutdown()
@@ -69,3 +69,41 @@ def test_local_server_down_and_no_key_blocks_with_clear_reason(client, monkeypat
     blocked = [t for t in _tasks(client, pid).values() if t["status"] in ("blocked", "failed")]
     assert blocked and "unreachable" in (blocked[0]["error"] or "")
     client.post(f"/api/v1/projects/{pid}/cancel")
+
+
+def test_chain_order_local_first_then_keys_and_trials_skip_paid_fallbacks(client, monkeypatch):
+    from app.models import Tenant
+    from app.services import model_gateway as mg
+
+    s = get_settings()
+    _local(monkeypatch, "http://ollama:11434")
+    monkeypatch.setattr(s, "model_provider", "anthropic")
+    monkeypatch.setattr(s, "model_api_key", "k1")
+    monkeypatch.setattr(s, "openai_api_key", "k2")
+    monkeypatch.setattr(s, "deepseek_api_key", "k3")
+    with SessionLocal() as db:
+        paid = Tenant(name="Paid Co", slug="paid-co-chain", plan="enterprise")
+        trial = Tenant(name="Trial Co", slug="trial-co-chain", plan="trial")
+        db.add_all([paid, trial])
+        db.commit()
+        chain = mg.resolve_chain(db, paid.id, "code")
+        assert [(c.source, c.provider, c.model) for c in chain] == [
+            ("local", "ollama", "qwen3-coder:30b"), ("platform", "anthropic", "claude-opus-5-5"),
+            ("platform", "openai", "gpt-4.1"), ("platform", "openai_compatible", "deepseek-chat")]
+        assert [c.source for c in mg.resolve_chain(db, trial.id, "review")] == ["local"]
+
+
+def test_local_model_gets_a_repair_retry_before_falling_back(monkeypatch):
+    from app.services import model_gateway as mg
+
+    calls = []
+
+    def fake_call(cfg, system, prompt, max_tokens, effort, json_mode=False):
+        calls.append((cfg.source, "previous answer could not be used" in prompt))
+        text = "oops" if len(calls) == 1 else '{"ok": true}'
+        return mg.Completion(text, cfg.model, cfg.provider, 1, 1, 0.0, 1)
+
+    monkeypatch.setattr(mg, "_call", fake_call)
+    monkeypatch.setattr(mg, "resolve_chain", lambda db, t, role="general": [mg.ProviderConfig("ollama", "m", "", "u", "local")])
+    res = mg.complete_json(None, None, "sys", "prompt", role="code")
+    assert res.data == {"ok": True} and calls == [("local", False), ("local", True)]

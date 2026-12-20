@@ -57,8 +57,27 @@ def run_once() -> bool:
     return did
 
 
+def check_models() -> None:
+    """Log whether each platform model provider answers (never logs keys)."""
+    from .services import model_gateway as mg
+
+    s = get_settings()
+    cfgs = mg.platform_fallbacks()
+    if s.model_provider and s.model_provider != "none":
+        cfgs.insert(0, mg.ProviderConfig(s.model_provider, s.model_name or mg.DEFAULT_MODELS.get(s.model_provider, ""),
+                                         s.model_api_key, s.model_base_url, "platform"))
+    log.info("model.local", extra=mg.local_status())
+    for c in cfgs:
+        try:
+            out = mg.test_provider(c)
+            log.info("model.check", extra={"provider": c.provider, "model": c.model, "ok": True, "latency_ms": out.latency_ms})
+        except Exception as e:  # noqa: BLE001
+            log.warning("model.check", extra={"provider": c.provider, "model": c.model, "ok": False, "error": str(e)[:200]})
+
+
 def main() -> None:
     configure_logging()
+    threading.Thread(target=check_models, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: _stop.set())
     signal.signal(signal.SIGINT, lambda *_: _stop.set())
     log.info("worker.started", extra={"worker": orchestrator.WORKER_ID})

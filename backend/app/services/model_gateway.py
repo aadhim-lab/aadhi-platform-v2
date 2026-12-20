@@ -100,21 +100,37 @@ def local_provider(role: str) -> ProviderConfig | None:
     return ProviderConfig("ollama", model, "", s.local_model_url, "local")
 
 
+def platform_fallbacks() -> list[ProviderConfig]:
+    """Secondary platform providers after the primary one: OpenAI, then DeepSeek."""
+    s = get_settings()
+    out: list[ProviderConfig] = []
+    if s.openai_api_key:
+        out.append(ProviderConfig("openai", s.openai_model, s.openai_api_key, "", "platform"))
+    if s.deepseek_api_key:
+        out.append(ProviderConfig("openai_compatible", s.deepseek_model, s.deepseek_api_key, s.deepseek_base_url, "platform"))
+    return out
+
+
 def resolve_chain(db: Session | None, tenant_id: str | None, role: str = "general") -> list[ProviderConfig]:
-    """Providers to try in order: local model for the role, then tenant BYOK / platform default."""
+    """Providers in order: local model for the role, tenant BYOK or platform primary, then platform fallbacks."""
     chain: list[ProviderConfig] = []
     local = local_provider(role)
     if local:
         chain.append(local)
+    remote: ProviderConfig | None = None
     try:
         remote = resolve_provider(db, tenant_id)
     except ModelUnavailable:
         if not chain:
             raise
-    else:
-        if not any(c.provider == remote.provider and c.model == remote.model and c.base_url == remote.base_url
-                   for c in chain):
-            chain.append(remote)
+    tenant = db.get(Tenant, tenant_id) if db is not None and tenant_id else None
+    is_trial = tenant is not None and tenant.plan == "trial"
+    candidates = ([remote] if remote else []) + ([] if is_trial else platform_fallbacks())
+    for c in candidates:
+        if not any(x.provider == c.provider and x.model == c.model and x.base_url == c.base_url for x in chain):
+            chain.append(c)
+    if not chain:
+        raise ModelUnavailable("No model provider is configured. Add one under Integrations → AI model providers.")
     return chain
 
 
@@ -241,13 +257,21 @@ def complete_json(db: Session | None, tenant_id: str | None, system: str, prompt
     chain = resolve_chain(db, tenant_id, role)
     attempts: list[str] = []
     last: Exception | None = None
+    s = get_settings()
     for cfg in chain:
-        try:
-            out = _call(cfg, system, prompt, max_tokens, effort, json_mode=True)
-            return JsonCompletion(parse_json(out.text), out, cfg.source, attempts)
-        except (ModelError, ModelUnavailable) as e:
-            attempts.append(f"{cfg.provider}/{cfg.model}: {e}")
-            last = e
+        tries = max(1, s.local_model_attempts) if cfg.source == "local" else 1
+        p = prompt
+        for i in range(tries):
+            try:
+                out = _call(cfg, system, p, max_tokens, effort, json_mode=True)
+                return JsonCompletion(parse_json(out.text), out, cfg.source, attempts)
+            except (ModelError, ModelUnavailable) as e:
+                attempts.append(f"{cfg.provider}/{cfg.model} (try {i + 1}): {e}")
+                last = e
+                if "unreachable" in str(e) or "not installed" in str(e):
+                    break  # retrying the same local server will not help
+                p = (prompt + "\n\nYour previous answer could not be used (" + str(e) + "). Reply again with ONLY the "
+                     "complete JSON object described above: no prose, no markdown fences, no truncation.")
     if isinstance(last, ModelUnavailable):
         raise last
     raise ModelError("; ".join(attempts) or "No model provider available")
