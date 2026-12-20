@@ -91,6 +91,13 @@ def test_chain_order_local_first_then_keys_and_trials_skip_paid_fallbacks(client
             ("local", "ollama", "qwen3-coder:30b"), ("platform", "anthropic", "claude-opus-5-5"),
             ("platform", "openai", "gpt-4.1"), ("platform", "openai_compatible", "deepseek-chat")]
         assert [c.source for c in mg.resolve_chain(db, trial.id, "review")] == ["local"]
+        # Roles not listed as local-first go to the cloud chain first and keep the local model as a fallback;
+        # trial orgs still run on the local model.
+        monkeypatch.setattr(s, "local_model_roles", "review,general")
+        assert [c.provider for c in mg.resolve_chain(db, paid.id, "code")] == [
+            "anthropic", "openai", "openai_compatible", "ollama"]
+        assert [c.source for c in mg.resolve_chain(db, trial.id, "code")] == ["local"]
+        assert mg.resolve_chain(db, paid.id, "review")[0].provider == "ollama"
 
 
 def test_local_model_gets_a_repair_retry_before_falling_back(monkeypatch):

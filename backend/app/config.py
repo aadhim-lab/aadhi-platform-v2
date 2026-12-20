@@ -61,6 +61,10 @@ class Settings(BaseSettings):
     local_model_context: int = 16384  # CPU decoding slows sharply with long contexts
     local_model_timeout_seconds: int = 3600
     local_file_budget_chars: int = 24000  # workspace text per prompt when local models are on (~8k tokens)
+    # Roles that try the local model first. Roles left out go to the cloud chain first and use the local
+    # model only as a fallback (or as the only model for trial orgs). Shared CPU hosts throttle sustained
+    # inference, so heavy code generation can be moved to the cloud chain here.
+    local_model_roles: str = "code,review,general"
     local_model_attempts: int = 2  # local tries (second one asks the model to repair its output) before any fallback
 
     # Extra platform fallbacks, tried in this order after the primary platform provider (never for trial orgs)

@@ -94,3 +94,10 @@ The host has 8 vCPUs, 32 GB RAM and no GPU, so `OLLAMA_MAX_LOADED_MODELS=1` and 
 Check pulls: Docker Manager → `asf` → logs for `ollama-pull` ("pulls done", or "FAILED <model>").
 
 Measured on this host (8 vCPU, no GPU): qwen3-coder 30B decodes ~6 tokens/s with a 5k-token prompt but ~1 token/s with a 20k-token prompt. Local prompts are therefore capped (`ASF_LOCAL_MODEL_CONTEXT=16384`, `ASF_LOCAL_FILE_BUDGET_CHARS=24000`): correction steps see the flagged files first, and prompts that still do not fit go to the next provider. A GPU host can raise both.
+
+**Host CPU throttling.** Hostinger limits a VPS whose CPU stays busy for hours (fair use). On 20 Dec 2026 the limit was applied after about four hours of local inference at ~95% CPU: the VPS was capped at 30% and qwen3-coder dropped to ~1.7 tokens/s, which slowed the whole site. Two controls keep this in check:
+
+- `ASF_OLLAMA_CPUS` (default 4) caps the Ollama container so the API, web and database always keep headroom.
+- `ASF_LOCAL_MODEL_ROLES` (default `code,review,general`) lists the roles that try the local model first. Removing `code` (for example `review,general`) sends long code generation to the cloud chain first and keeps the local model as fallback; trial organisations, which never use the paid keys, still run on the local model.
+
+The limit lifts automatically once usage stays low for a while; hPanel's "Remove limitations" works once every 7 days. Sustained all-local generation needs a GPU host (set `ASF_LOCAL_MODEL_URL` to it).

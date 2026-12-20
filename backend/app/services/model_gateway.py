@@ -115,17 +115,20 @@ def resolve_chain(db: Session | None, tenant_id: str | None, role: str = "genera
     """Providers in order: local model for the role, tenant BYOK or platform primary, then platform fallbacks."""
     chain: list[ProviderConfig] = []
     local = local_provider(role)
-    if local:
+    local_first = role in {r.strip() for r in get_settings().local_model_roles.split(",") if r.strip()}
+    if local and local_first:
         chain.append(local)
     remote: ProviderConfig | None = None
     try:
         remote = resolve_provider(db, tenant_id)
     except ModelUnavailable:
-        if not chain:
+        if not local:
             raise
     tenant = db.get(Tenant, tenant_id) if db is not None and tenant_id else None
     is_trial = tenant is not None and tenant.plan == "trial"
     candidates = ([remote] if remote else []) + ([] if is_trial else platform_fallbacks())
+    if local and not local_first:
+        candidates.append(local)
     for c in candidates:
         if not any(x.provider == c.provider and x.model == c.model and x.base_url == c.base_url for x in chain):
             chain.append(c)
