@@ -266,7 +266,39 @@ def h_documents(db: Session, project: Project, task: Task) -> dict:
     return {"summary": out.get("summary", ""), "files": written}
 
 
+def _split_large_correction(db: Session, project: Project, task: Task) -> None:
+    """On local models, keep the first few findings on this corrective task and move the rest to sibling tasks
+    that the same gate waits for, so each fix fits the local model's output budget."""
+    s = get_settings()
+    defects = task.input_context.get("defects") or []
+    batch = s.local_fix_batch if s.local_model_url else 0
+    if not (task.correction_of and batch and len(defects) > batch):
+        return
+    created = []
+    for i in range(batch, len(defects), batch):
+        items = defects[i:i + batch]
+        n = len(db.scalars(select(Task.id).where(Task.project_id == project.id)).all())
+        fix = Task(tenant_id=task.tenant_id, project_id=project.id, milestone_id=task.milestone_id,
+                   key=f"T-FIX{n + 1:02d}", title=f"Correct {len(items)} finding(s) ({task.capability.replace('_', ' ')})",
+                   kind=task.kind, capability=task.capability, agent_id=task.agent_id, objective=task.objective,
+                   expected_output=task.expected_output, input_context={"defects": items}, status="ready",
+                   correction_of=task.correction_of, position=task.position)
+        db.add(fix)
+        db.flush()
+        for d in items:
+            df = db.get(Defect, d["defect_id"]) if d.get("defect_id") else None
+            if df:
+                df.fix_task_id = fix.id
+        db.add(TaskDependency(task_id=task.correction_of, depends_on_id=fix.id))
+        created.append(fix.key)
+    task.input_context = {**task.input_context, "defects": defects[:batch]}
+    task.title = f"Correct {batch} finding(s) ({task.capability.replace('_', ' ')})"
+    db.commit()
+    log(db, task, f"Split {len(defects)} findings into smaller fixes for the local model: {', '.join(created)}", "info", "handoff")
+
+
 def h_develop(db: Session, project: Project, task: Task) -> dict:
+    _split_large_correction(db, project, task)
     policy = ("This is an EXISTING system: make the smallest safe change, keep existing structure and public APIs, "
               "return full contents only for files you modify or add." if project.kind in ("enhancement", "defect") else
               "Produce a complete, runnable implementation of your part, consistent with files already in the workspace.")

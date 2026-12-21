@@ -179,3 +179,23 @@ def test_local_models_split_findings_into_small_corrective_tasks(client, monkeyp
         db.commit()
         fixes = db.scalars(select(Task).where(Task.project_id == pid, Task.correction_of == review.id)).all()
         assert sorted(len(f.input_context["defects"]) for f in fixes) == [1, 2, 2]
+
+
+def test_existing_large_correction_is_split_when_it_runs_on_local_models(client, monkeypatch):
+    from app.models import Project, Task, TaskDependency
+    from app.services import runtime
+
+    pid = _setup_project(client, "Split Later Org", "split-later@example.com")
+    with SessionLocal() as db:
+        project = db.get(Project, pid)
+        review = db.scalars(select(Task).where(Task.project_id == pid, Task.kind == "review")).first()
+        defects = [{"severity": "high", "file": f"app/f{i}.py", "message": f"Fix {i}"} for i in range(6)]
+        assert runtime._correction(db, project, review, defects, "review")  # local models off: one task
+        db.commit()
+        big = db.scalars(select(Task).where(Task.project_id == pid, Task.correction_of == review.id)).one()
+        _local(monkeypatch, "http://ollama:11434")
+        runtime._split_large_correction(db, project, big)
+        fixes = db.scalars(select(Task).where(Task.project_id == pid, Task.correction_of == review.id)).all()
+        assert sorted(len(f.input_context["defects"]) for f in fixes) == [2, 2, 2]
+        waits_on = set(db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id == review.id)))
+        assert {f.id for f in fixes} <= waits_on
