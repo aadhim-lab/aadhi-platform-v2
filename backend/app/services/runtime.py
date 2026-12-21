@@ -295,8 +295,12 @@ def _correction(db: Session, project: Project, gate_task: Task, defects: list[di
 
     cap_agent = capability_to_agent_key()
     agents = {a.key: a.id for a in db.scalars(select(Agent))}
+    # Local models have a small output budget, so a long list of findings is split into several small fixes.
+    batch = get_settings().local_fix_batch if get_settings().local_model_url else 0
+    batches = [(cap, items[i:i + batch] if batch else items) for cap, items in by_cap.items()
+               for i in range(0, len(items), batch or max(len(items), 1))]
     new_ids = []
-    for cap, items in by_cap.items():
+    for cap, items in batches:
         n = len(db.scalars(select(Task.id).where(Task.project_id == project.id)).all())
         fix = Task(tenant_id=project.tenant_id, project_id=project.id, milestone_id=gate_task.milestone_id,
                    key=f"T-FIX{n + 1:02d}", title=f"Correct {len(items)} {source} finding(s) ({cap.replace('_', ' ')})",

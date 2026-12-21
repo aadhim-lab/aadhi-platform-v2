@@ -163,3 +163,19 @@ def test_oversized_prompt_skips_local_when_a_fallback_exists(monkeypatch):
     mg.complete_json(None, None, "sys", "x" * 200_000, role="code")
     assert used == ["local"]
     assert mg._output_budget("x" * 30_000, 32000) == get_settings().local_model_context - 10_001 - 256
+
+
+def test_local_models_split_findings_into_small_corrective_tasks(client, monkeypatch):
+    from app.models import Project, Task
+    from app.services import runtime
+
+    _local(monkeypatch, "http://ollama:11434")
+    pid = _setup_project(client, "Split Org", "split@example.com")
+    with SessionLocal() as db:
+        project = db.get(Project, pid)
+        review = db.scalars(select(Task).where(Task.project_id == pid, Task.kind == "review")).first()
+        defects = [{"severity": "high", "file": f"app/f{i}.py", "message": f"Fix {i}"} for i in range(5)]
+        assert runtime._correction(db, project, review, defects, "review")
+        db.commit()
+        fixes = db.scalars(select(Task).where(Task.project_id == pid, Task.correction_of == review.id)).all()
+        assert sorted(len(f.input_context["defects"]) for f in fixes) == [1, 2, 2]

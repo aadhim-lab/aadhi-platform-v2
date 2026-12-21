@@ -65,6 +65,7 @@ class Settings(BaseSettings):
     # model only as a fallback (or as the only model for trial orgs). Shared CPU hosts throttle sustained
     # inference, so heavy code generation can be moved to the cloud chain here.
     local_model_roles: str = "code,review,general"
+    local_fix_batch: int = 2  # review/QA findings per corrective task when local models are on
     local_model_attempts: int = 2  # local tries (second one asks the model to repair its output) before any fallback
 
     # Extra platform fallbacks, tried in this order after the primary platform provider (never for trial orgs)
