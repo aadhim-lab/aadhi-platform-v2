@@ -127,7 +127,8 @@ def claim_next(db: Session) -> Task | None:
                .values(status="ready", leased_by=None, error="Lease expired; task re-queued"))
     q = (select(Task).join(Project, Project.id == Task.project_id)
          .where(Task.status == "ready", Project.status.in_(ACTIVE_PROJECT_STATES))
-         .order_by(Task.position).with_for_update(skip_locked=True, of=Task).limit(10))
+         # longest-waiting ready task first, so one busy project cannot starve another; position breaks ties
+         .order_by(Task.updated_at, Task.position).with_for_update(skip_locked=True, of=Task).limit(10))
     for task in db.scalars(q):
         project = db.get(Project, task.project_id)
         from ..models import Tenant

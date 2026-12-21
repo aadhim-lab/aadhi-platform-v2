@@ -104,3 +104,24 @@ def test_expired_lease_is_recovered(client):
         assert claimed is not None and claimed.id == t.id and claimed.leased_by != "dead-worker"
         orchestrator.cancel(db, db.get(Project, pid))
         db.commit()
+
+
+def test_claim_order_lets_a_long_waiting_project_go_first(client):
+    """A busy project with low-position tasks must not starve another project's task that has waited longer."""
+    a = _setup_project(client, "Fair A", "fair-a@example.com")
+    client.post("/api/v1/auth/logout")
+    b = _setup_project(client, "Fair B", "fair-b@example.com")
+    t_now = datetime.now(timezone.utc)
+    with SessionLocal() as db:
+        for pid in (a, b):
+            db.get(Project, pid).status = "running"
+            for t in db.scalars(select(Task).where(Task.project_id == pid)):
+                t.status = "pending"
+        busy = db.scalars(select(Task).where(Task.project_id == a).order_by(Task.position)).first()
+        waiting = db.scalars(select(Task).where(Task.project_id == b).order_by(Task.position.desc())).first()
+        busy.status, busy.updated_at = "ready", t_now
+        waiting.status, waiting.updated_at = "ready", t_now - timedelta(hours=1)
+        db.commit()
+        assert busy.position < waiting.position
+        claimed = orchestrator.claim_next(db)
+        assert claimed.id == waiting.id
