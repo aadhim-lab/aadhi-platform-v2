@@ -199,3 +199,16 @@ def test_existing_large_correction_is_split_when_it_runs_on_local_models(client,
         assert sorted(len(f.input_context["defects"]) for f in fixes) == [2, 2, 2]
         waits_on = set(db.scalars(select(TaskDependency.depends_on_id).where(TaskDependency.task_id == review.id)))
         assert {f.id for f in fixes} <= waits_on
+
+
+def test_security_review_risks_become_findings_and_vague_alarms_fail_the_gate():
+    from app.services.runtime import review_findings
+
+    listed = review_findings({"summary": "Two issues.", "risks": [
+        {"severity": "high", "file": "app/auth.py", "message": "JWT secret is hardcoded"},
+        {"severity": "low", "file": "", "message": "Add rate limiting"}]})
+    assert [f["severity"] for f in listed] == ["high", "low"]
+    vague = review_findings({"summary": "The review identifies critical issues in authentication and hardcoded secrets.",
+                             "risks": []})
+    assert [(f["rule"], f["severity"]) for f in vague] == [("review-reported-unlisted-risks", "high")]
+    assert review_findings({"summary": "No critical or high-severity issues were found.", "risks": []}) == []

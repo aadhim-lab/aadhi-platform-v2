@@ -422,9 +422,50 @@ def h_qa(db: Session, project: Project, task: Task) -> dict:
             "files": files_written, "test_run_id": run.id}
 
 
+RISKS_SCHEMA = ('Also include "risks": [{"severity": "critical"|"high"|"medium"|"low", "file": string, "message": string}] '
+                'listing every concrete risk you found in the code (empty list only if there are none).')
+_SERIOUS = re.compile(r"\b(critical|high[- ]risk|high[- ]severity|hard[- ]?coded (secret|credential|password|key)s?|"
+                      r"sql injection|remote code execution|authentication bypass)\b", re.I)
+
+
+def review_findings(threat: dict) -> list[dict]:
+    """Turn the security reviewer's structured risks into findings. A summary that alleges serious risks without
+    listing any is itself a high finding, so a vague review can never pass the security gate silently."""
+    out = []
+    for r in threat.get("risks") or []:
+        if not isinstance(r, dict) or r.get("severity") not in ("critical", "high", "medium", "low"):
+            continue
+        msg = str(r.get("message", ""))[:500]
+        out.append({"scanner": "threat-review", "rule": f"review:{msg[:100]}", "severity": r["severity"],
+                    "file": str(r.get("file") or "")[:500], "line": 0, "message": msg})
+    serious_listed = any(f["severity"] in ("critical", "high") for f in out)
+    if not serious_listed and _alleges_serious_risk(str(threat.get("summary", ""))):
+        out.append({"scanner": "threat-review", "rule": "review-reported-unlisted-risks", "severity": "high", "file": "",
+                    "line": 0, "message": "The security review describes serious risks but lists none as findings: "
+                                          + str(threat.get("summary", ""))[:300]})
+    return out
+
+
+def _alleges_serious_risk(summary: str) -> bool:
+    for m in _SERIOUS.finditer(summary):
+        before = summary[max(0, m.start() - 25):m.start()].lower()
+        if not re.search(r"\b(no|not|without|zero|0|none of the)\b", before):
+            return True
+    return False
+
+
 def h_security(db: Session, project: Project, task: Task) -> dict:
     files = storage.read_workspace(project.tenant_id, project.id)
     findings = scanners.secret_scan(files) + scanners.sast_scan(files) + scanners.dependency_review(files)
+    threat = {}
+    try:
+        threat = call_agent(db, project, task, f"{build_context(db, project, task, True, 120_000)}\n\nWrite a concise threat model "
+                                               f"(STRIDE) and security review as docs/SECURITY_REVIEW.md. {DOCS_SCHEMA} "
+                                               f"{RISKS_SCHEMA}", 12000)
+        write_files(db, project, task, threat.get("documents", []))
+        findings += review_findings(threat)
+    except NonRetryable as e:
+        log(db, task, f"Threat model skipped: {e}", "warn")
     # resolve previous findings that no longer reproduce
     prev = db.scalars(select(SecurityFinding).where(SecurityFinding.project_id == project.id, SecurityFinding.status == "open")).all()
     current = {(f["rule"], f["file"], f["line"]) for f in findings}
@@ -435,13 +476,6 @@ def h_security(db: Session, project: Project, task: Task) -> dict:
     for f in findings:
         if (f["rule"], f["file"], f["line"]) not in known:
             db.add(SecurityFinding(tenant_id=project.tenant_id, project_id=project.id, **f))
-    threat = {}
-    try:
-        threat = call_agent(db, project, task, f"{build_context(db, project, task, True, 120_000)}\n\nWrite a concise threat model "
-                                               f"(STRIDE) and security review as docs/SECURITY_REVIEW.md. {DOCS_SCHEMA}", 12000)
-        write_files(db, project, task, threat.get("documents", []))
-    except NonRetryable as e:
-        log(db, task, f"Threat model skipped: {e}", "warn")
     blocking = [f for f in findings if f["severity"] in ("critical", "high")]
     log(db, task, f"Security scan: {len(findings)} finding(s), {len(blocking)} critical/high", "warn" if blocking else "info", "output")
     if blocking:
