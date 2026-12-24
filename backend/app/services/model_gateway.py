@@ -90,15 +90,20 @@ def resolve_provider(db: Session | None, tenant_id: str | None) -> ProviderConfi
 ROLES = ("code", "review", "general")
 
 
-def local_provider(role: str) -> ProviderConfig | None:
+def local_providers(role: str) -> list[ProviderConfig]:
+    """Local servers for a role, in order: the role's own server, then the shared one as its backup."""
     s = get_settings()
-    url = s.local_url(role if role in ROLES else "general")
-    if not url:
-        return None
+    role = role if role in ROLES else "general"
     model = {"code": s.local_model_code, "review": s.local_model_review}.get(role, s.local_model_general)
     if not model:
-        return None
-    return ProviderConfig("ollama", model, "", url, "local")
+        return []
+    urls = [u for u in dict.fromkeys([s.local_url(role), s.local_model_url]) if u]
+    return [ProviderConfig("ollama", model, "", u, "local") for u in urls]
+
+
+def local_provider(role: str) -> ProviderConfig | None:
+    found = local_providers(role)
+    return found[0] if found else None
 
 
 def platform_fallbacks() -> list[ProviderConfig]:
@@ -115,10 +120,11 @@ def platform_fallbacks() -> list[ProviderConfig]:
 def resolve_chain(db: Session | None, tenant_id: str | None, role: str = "general") -> list[ProviderConfig]:
     """Providers in order: local model for the role, tenant BYOK or platform primary, then platform fallbacks."""
     chain: list[ProviderConfig] = []
-    local = local_provider(role)
+    locals_ = local_providers(role)
+    local = locals_[0] if locals_ else None
     local_first = role in {r.strip() for r in get_settings().local_model_roles.split(",") if r.strip()}
     if local and local_first:
-        chain.append(local)
+        chain.extend(locals_)
     remote: ProviderConfig | None = None
     try:
         remote = resolve_provider(db, tenant_id)
@@ -129,7 +135,7 @@ def resolve_chain(db: Session | None, tenant_id: str | None, role: str = "genera
     is_trial = tenant is not None and tenant.plan == "trial"
     candidates = ([remote] if remote else []) + ([] if is_trial else platform_fallbacks())
     if local and not local_first:
-        candidates.append(local)
+        candidates.extend(locals_)
     for c in candidates:
         if not any(x.provider == c.provider and x.model == c.model and x.base_url == c.base_url for x in chain):
             chain.append(c)

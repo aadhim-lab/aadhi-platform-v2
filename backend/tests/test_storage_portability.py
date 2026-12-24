@@ -105,6 +105,10 @@ def test_each_model_role_can_use_its_own_server(monkeypatch):
     monkeypatch.setattr(s, "local_model_url_review", "http://review-box:11434")
     assert model_gateway.local_provider("review").base_url == "http://review-box:11434"
     assert model_gateway.local_provider("code").base_url == "http://shared:11434"
+    # the shared server is the backup when the role's own server is down, before any paid provider
+    chain = model_gateway.resolve_chain(None, None, "review")
+    assert [c.base_url for c in chain[:2]] == ["http://review-box:11434", "http://shared:11434"]
+    assert all(c.model == s.local_model_review for c in chain[:2])
     monkeypatch.setattr(s, "local_model_url", "")
     assert model_gateway.local_provider("code") is None and s.local_models_enabled
     assert model_gateway.local_provider("review").base_url == "http://review-box:11434"
