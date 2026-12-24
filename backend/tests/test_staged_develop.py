@@ -80,3 +80,24 @@ def test_corrections_and_cloud_only_setups_stay_single_shot(client, monkeypatch)
         out = runtime.h_develop(db, db.get(Project, pid), db.get(Task, tid))
     assert out["files"] == ["mobile/lib/main.dart"] and len(prompts) == 1
     assert "Do not write any file contents yet" not in prompts[0]
+
+
+def test_staged_step_sees_existing_files_it_plans_to_change(client, monkeypatch):
+    pid, tid = _setup(client, monkeypatch, "existing@example.com")
+    with SessionLocal() as db:
+        p = db.get(Project, pid)
+        storage.write_workspace_file(p.tenant_id, p.id, "src/server.js", "app.get('/api/meetings', listMeetings)\n")
+    prompts = []
+
+    def fake_agent(db, project, task, prompt, max_tokens=32000):
+        prompts.append(prompt)
+        if "Do not write any file contents yet" in prompt:
+            return {"summary": "ops", "files": [{"path": "src/server.js", "purpose": "add /health"},
+                                                {"path": "Dockerfile", "purpose": "image"}]}
+        return {"files": [{"path": "src/server.js", "content": "x"}, {"path": "Dockerfile", "content": "FROM node"}]}
+
+    monkeypatch.setattr(runtime, "call_agent", fake_agent)
+    with SessionLocal() as db:
+        runtime.h_develop(db, db.get(Project, pid), db.get(Task, tid))
+    assert "Current content of src/server.js" in prompts[1] and "listMeetings" in prompts[1]
+    assert "only if your part must change it" in prompts[0]

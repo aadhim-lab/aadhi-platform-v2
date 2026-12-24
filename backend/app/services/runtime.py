@@ -305,8 +305,9 @@ def _split_large_correction(db: Session, project: Project, task: Task) -> None:
 STAGED_PLAN_SCHEMA = ('Respond with JSON: {{"summary": string, "files": [{{"path": string, "purpose": string}}], '
                       '"assumptions": string[]}}. Do not write any file contents yet. List every file your part needs '
                       'for a complete, production-ready implementation (at most {n}), dependencies first, each with a '
-                      'one-line purpose naming the classes, functions, endpoints or screens it holds. Paths are '
-                      'relative to the repository root.')
+                      'one-line purpose naming the classes, functions, endpoints or screens it holds. List a file '
+                      'that already exists in the workspace only if your part must change it. Paths are relative to '
+                      'the repository root.')
 
 
 def _staged_plan(out: dict, limit: int) -> list[dict]:
@@ -361,6 +362,10 @@ def _develop_staged(db: Session, project: Project, task: Task, policy: str) -> d
                 break
             written_ctx.append(f"### Already written by this task: {path}\n```\n{content}\n```")
             used += len(content)
+        for path in batch:  # a planned file written by an earlier step: show it, so it is changed, not replaced blind
+            if path in own and path not in state["done"]:
+                written_ctx.append(f"### Current content of {path} (written by an earlier step: update it and keep "
+                                   f"everything it already does)\n```\n{own[path][:s.local_staged_file_budget_chars]}\n```")
         prompt = (f"{base}\n\n{head}\n\n## File plan for this task\n{plan_text}\n\n" + "\n\n".join(written_ctx)
                   + f"\n\nWrite now only these files, complete and production-ready, consistent with the plan and the "
                   f"files above: {', '.join(batch)}. Other files of the plan are written in later steps.\n\n{FILES_SCHEMA}")
