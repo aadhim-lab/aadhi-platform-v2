@@ -153,3 +153,45 @@ def test_local_model_check_reports_speed_and_memory(monkeypatch):
     code = next(r for r in rows if r["role"] == "code")
     assert code["ok"] and code["tokens_per_second"] == 5.0 and code["load_seconds"] == 30.0 and code["memory_gb"] == 20.0
     assert all(b["options"]["num_thread"] == 4 and b["options"]["num_ctx"] == s.local_model_context for b in sent)
+
+
+def test_unreachable_role_server_falls_back_to_shared_ollama_not_paid(monkeypatch):
+    """The general role's own server is down: the same model runs on the shared server; no paid provider is called."""
+    import json as _json
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    seen = []
+
+    class Ollama(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):  # noqa: N802
+            body = _json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            seen.append(body)
+            data = _json.dumps({"message": {"content": '{"ok": true}'}, "prompt_eval_count": 10, "eval_count": 5,
+                                "done": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), Ollama)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    s = get_settings()
+    monkeypatch.setattr(s, "local_model_url", f"http://127.0.0.1:{srv.server_address[1]}")
+    monkeypatch.setattr(s, "local_model_url_general", "http://127.0.0.1:9")  # nothing listens here
+    monkeypatch.setattr(s, "local_model_threads_general", 3)
+    monkeypatch.setattr(s, "local_model_threads", 4)
+    paid = []
+    for name in ("_anthropic", "_openai_compatible"):
+        monkeypatch.setattr(model_gateway, name, lambda *a, **k: paid.append(a) or (_ for _ in ()).throw(AssertionError))
+    try:
+        out = model_gateway.complete_json(None, None, "system", "say ok", role="general")
+    finally:
+        srv.shutdown()
+    assert out.data == {"ok": True} and out.source == "local" and not paid
+    assert seen[0]["model"] == s.local_model_general and seen[0]["options"]["num_thread"] == 4
+    assert len(out.attempts) == 1  # one failed try on the role's own server, then the shared one answered
