@@ -76,6 +76,12 @@ class Settings(BaseSettings):
     # inference, so heavy code generation can be moved to the cloud chain here.
     local_model_roles: str = "code,review,general"
     local_fix_batch: int = 2  # review/QA findings per corrective task when local models are on
+    # On local models a build step plans its files first and then writes them a few at a time, each call with a
+    # fresh output budget, instead of fitting a whole app into one ~6k-token answer.
+    local_staged_develop: bool = True
+    local_staged_files_per_call: int = 3
+    local_staged_max_files: int = 18
+    local_staged_file_budget_chars: int = 15000  # workspace text per staged call, leaving room for the answer
     local_model_attempts: int = 2  # local tries (second one asks the model to repair its output) before any fallback
 
     # Extra platform fallbacks, tried in this order after the primary platform provider (never for trial orgs)

@@ -11,7 +11,10 @@ workflow runs it inside the Flutter app folder after `flutter create`. It uses o
            ASF_ALLOW_RESTRICTED_PERMISSIONS=true, because Play rejects apps that request them otherwise.
   ios:     adds the usage descriptions the app's packages need and the keys in platform/ios_info_plist.json.
 
-Usage: platform_setup.py android|ios [app_dir]
+  pubspec: run before `flutter create`: adds a Dart SDK constraint when it is missing (Dart 3 refuses a pubspec
+           without one) and creates asset folders that pubspec.yaml lists but that do not exist yet.
+
+Usage: platform_setup.py pubspec|android|ios [app_dir]
 """
 from __future__ import annotations
 
@@ -59,6 +62,40 @@ IOS_USAGE = {
 def packages(app_dir: str) -> set[str]:
     text = open(os.path.join(app_dir, "pubspec.yaml"), encoding="utf-8").read()
     return set(re.findall(r"^\s{2,}([a-z0-9_]+):", text, re.M))
+
+
+def pubspec(app_dir: str) -> list[str]:
+    path = os.path.join(app_dir, "pubspec.yaml")
+    text = open(path, encoding="utf-8").read()
+    notes = []
+    if not re.search(r"^environment:\s*\n(\s+.*\n)*?\s+sdk:", text, re.M):
+        if re.search(r"^environment:", text, re.M):
+            text = re.sub(r"^environment:[ \t]*\n", "environment:\n  sdk: '>=3.3.0 <4.0.0'\n", text, count=1, flags=re.M)
+        else:
+            text = re.sub(r"^(name:.*\n)", r"\1environment:\n  sdk: '>=3.3.0 <4.0.0'\n", text, count=1, flags=re.M)
+        open(path, "w", encoding="utf-8").write(text)
+        notes.append("added Dart SDK constraint")
+    in_assets = False
+    for line in text.splitlines():
+        if re.match(r"^\s+assets:\s*$", line):
+            in_assets = True
+            continue
+        if in_assets:
+            m = re.match(r"^\s+-\s+['\"]?([^'\"#]+?)['\"]?\s*$", line)
+            if not m:
+                in_assets = False
+                continue
+            asset = m.group(1)
+            target = os.path.join(app_dir, asset)
+            if asset.endswith("/") and not os.path.isdir(target):
+                os.makedirs(target, exist_ok=True)
+                open(os.path.join(target, ".gitkeep"), "w").close()
+                notes.append(f"created missing asset folder {asset}")
+            elif not asset.endswith("/") and not os.path.exists(target):
+                notes.append(f"removed missing asset {asset}")
+                text = text.replace(line + "\n", "")
+                open(path, "w", encoding="utf-8").write(text)
+    return notes
 
 
 def _short(perm: str) -> str:
@@ -171,7 +208,9 @@ def ios(app_dir: str) -> list[str]:
 if __name__ == "__main__":
     target = sys.argv[1] if len(sys.argv) > 1 else ""
     where = sys.argv[2] if len(sys.argv) > 2 else "."
-    if target == "android":
+    if target == "pubspec":
+        out = pubspec(where)
+    elif target == "android":
         out = android(where, os.environ.get("ASF_ALLOW_RESTRICTED_PERMISSIONS", "").lower() == "true")
     elif target == "ios":
         out = ios(where)

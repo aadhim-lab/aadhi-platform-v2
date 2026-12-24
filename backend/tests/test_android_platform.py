@@ -258,3 +258,16 @@ def test_systems_the_requirement_needs_are_briefed_before_they_are_connected(cli
     assert "(not connected yet)" in ctx and "never fake results" in ctx
     assert "GOOGLE_SHEETS_ID" not in ctx
     assert connections.implied_kinds("A simple notes app") == []
+
+
+def test_pubspec_setup_adds_sdk_constraint_and_missing_asset_folders(tmp_path):
+    (tmp_path / "pubspec.yaml").write_text(
+        "name: kalandurai_mobile\nversion: 1.0.0+1\n\ndependencies:\n  flutter:\n    sdk: flutter\n\nflutter:\n"
+        "  uses-material-design: true\n  assets:\n    - assets/images/\n    - assets/logo.png\n")
+    notes = setup.pubspec(str(tmp_path))
+    text = (tmp_path / "pubspec.yaml").read_text()
+    assert "environment:\n  sdk: '>=3.3.0 <4.0.0'" in text
+    assert (tmp_path / "assets/images").is_dir()
+    assert "assets/logo.png" not in text and "assets/images/" in text
+    assert len(notes) == 3
+    assert setup.pubspec(str(tmp_path)) == []  # nothing left to fix

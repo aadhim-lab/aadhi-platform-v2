@@ -60,7 +60,8 @@ def _criteria(db: Session, project: Project) -> list[ProjectAcceptanceCriterion]
                            .order_by(ProjectAcceptanceCriterion.code)))
 
 
-def build_context(db: Session, project: Project, task: Task, include_files: bool, file_budget: int = 150_000) -> str:
+def build_context(db: Session, project: Project, task: Task, include_files: bool, file_budget: int = 150_000,
+                  focus: tuple[str, ...] = (), exclude: frozenset[str] = frozenset()) -> str:
     a = project.analysis or {}
     parts = [
         f"# Project: {project.name}\nType: {project.kind}\nExecution mode: {project.mode}",
@@ -85,7 +86,9 @@ def build_context(db: Session, project: Project, task: Task, include_files: bool
         s = get_settings()
         if s.local_models_enabled:
             file_budget = min(file_budget, s.local_file_budget_chars)
-        files = storage.read_workspace(project.tenant_id, project.id)
+        files = {k: v for k, v in storage.read_workspace(project.tenant_id, project.id).items() if k not in exclude}
+        if focus:  # files in the same part of the repository first (e.g. mobile/ for the mobile app)
+            files = dict(sorted(files.items(), key=lambda kv: (not kv[0].startswith(focus), kv[0])))
         flagged = {str(d.get("file") or "").lstrip("./") for d in task.input_context.get("defects", [])} - {""}
         if flagged:  # correction steps see the files the reviewer flagged first
             files = dict(sorted(files.items(), key=lambda kv: (kv[0].lstrip("./") not in flagged, kv[0])))
@@ -299,11 +302,94 @@ def _split_large_correction(db: Session, project: Project, task: Task) -> None:
     log(db, task, f"Split {len(defects)} findings into smaller fixes for the local model: {', '.join(created)}", "info", "handoff")
 
 
+STAGED_PLAN_SCHEMA = ('Respond with JSON: {{"summary": string, "files": [{{"path": string, "purpose": string}}], '
+                      '"assumptions": string[]}}. Do not write any file contents yet. List every file your part needs '
+                      'for a complete, production-ready implementation (at most {n}), dependencies first, each with a '
+                      'one-line purpose naming the classes, functions, endpoints or screens it holds. Paths are '
+                      'relative to the repository root.')
+
+
+def _staged_plan(out: dict, limit: int) -> list[dict]:
+    plan, seen = [], set()
+    for f in out.get("files") or []:
+        if not isinstance(f, dict) or not f.get("path"):
+            continue
+        try:
+            rel = storage.safe_rel_path(str(f["path"]))
+        except ValueError:
+            continue
+        if rel not in seen:
+            seen.add(rel)
+            plan.append({"path": rel, "purpose": str(f.get("purpose", ""))[:300]})
+    return plan[:limit]
+
+
+def _develop_staged(db: Session, project: Project, task: Task, policy: str) -> dict:
+    """Plan the task's files, then write them a few at a time. Progress is kept on the task, so a retry after a
+    failure resumes with the files still missing instead of starting again."""
+    s = get_settings()
+    head = (f"Task {task.key}: {task.title}\nObjective: {task.objective}\nExpected output: {task.expected_output}\n"
+            f"{policy}")
+    state = dict(task.input_context.get("staged") or {})
+    if not state.get("plan"):
+        out = call_agent(db, project, task, f"{build_context(db, project, task, True)}\n\n{head}\n\n"
+                         + STAGED_PLAN_SCHEMA.format(n=s.local_staged_max_files), max_tokens=4000)
+        plan = _staged_plan(out, s.local_staged_max_files)
+        if not plan:
+            raise RuntimeError("Agent returned no file plan")
+        state = {"plan": plan, "done": [], "summary": str(out.get("summary", "")),
+                 "assumptions": out.get("assumptions", []) if isinstance(out.get("assumptions"), list) else []}
+        task.input_context = {**task.input_context, "staged": state}
+        db.commit()
+        log(db, task, f"Planned {len(plan)} file(s): {', '.join(p['path'] for p in plan)}", kind="handoff")
+    planned = [p["path"] for p in state["plan"]]
+    focus = tuple(sorted({p.split("/", 1)[0] + "/" for p in planned if "/" in p}))
+    # the shared part of the prompt stays identical between calls, so the local model can reuse its prompt cache
+    base = build_context(db, project, task, True, file_budget=s.local_staged_file_budget_chars, focus=focus,
+                         exclude=frozenset(planned))
+    plan_text = "\n".join(f"- {p['path']}: {p['purpose']}" for p in state["plan"])
+    notes: list = []
+    k = max(1, s.local_staged_files_per_call)
+    while remaining := [p for p in planned if p not in state["done"]]:
+        batch = remaining[:k]
+        own = storage.read_workspace(project.tenant_id, project.id)
+        written_ctx, used = [], 0
+        for path in state["done"]:
+            content = own.get(path, "")
+            if used + len(content) > s.local_staged_file_budget_chars:
+                written_ctx.append(f"(and {len(state['done']) - len(written_ctx)} more already written)")
+                break
+            written_ctx.append(f"### Already written by this task: {path}\n```\n{content}\n```")
+            used += len(content)
+        prompt = (f"{base}\n\n{head}\n\n## File plan for this task\n{plan_text}\n\n" + "\n\n".join(written_ctx)
+                  + f"\n\nWrite now only these files, complete and production-ready, consistent with the plan and the "
+                  f"files above: {', '.join(batch)}. Other files of the plan are written in later steps.\n\n{FILES_SCHEMA}")
+        out = call_agent(db, project, task, prompt, max_tokens=16000)
+        answered = [f for f in out.get("files") or [] if isinstance(f, dict) and f.get("path")]
+        written = write_files(db, project, task, answered)
+        got = [p for p in batch if p in written]
+        if not got:
+            raise RuntimeError(f"Agent returned none of {', '.join(batch)}")
+        state = {**state, "done": state["done"] + [p for p in written if p not in state["done"]]}
+        if isinstance(out.get("notes"), list):
+            notes += out["notes"]
+        task.input_context = {**task.input_context, "staged": state}
+        db.commit()
+        log(db, task, f"Wrote {len(written)} file(s) ({len(state['done'])} of {len(planned)} planned): {', '.join(written)}",
+            kind="output")
+    return {"summary": state.get("summary", ""), "files": state["done"], "assumptions": state.get("assumptions", []),
+            "notes": notes}
+
+
 def h_develop(db: Session, project: Project, task: Task) -> dict:
     _split_large_correction(db, project, task)
     policy = ("This is an EXISTING system: make the smallest safe change, keep existing structure and public APIs, "
               "return full contents only for files you modify or add." if project.kind in ("enhancement", "defect") else
               "Produce a complete, runnable implementation of your part, consistent with files already in the workspace.")
+    s = get_settings()
+    if s.local_models_enabled and s.local_staged_develop and not task.correction_of and project.kind not in (
+            "enhancement", "defect"):
+        return _develop_staged(db, project, task, policy)
     out = call_agent(db, project, task,
                      f"{build_context(db, project, task, True)}\n\nTask {task.key}: {task.title}\nObjective: {task.objective}\n"
                      f"Expected output: {task.expected_output}\n{policy}\n\n{FILES_SCHEMA}", max_tokens=64000)

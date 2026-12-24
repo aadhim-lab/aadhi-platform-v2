@@ -49,6 +49,7 @@ jobs:
       - name: Add the Android platform project when missing
         working-directory: ${{ steps.app.outputs.dir }}
         run: |
+          python3 "$GITHUB_WORKSPACE/.github/asf/platform_setup.py" pubspec .
           if [ ! -d android ]; then
             NAME=$(grep -m1 '^name:' pubspec.yaml | awk '{print $2}')
             ORG="${APP_ID%.*}"; [ -n "$ORG" ] && [ "$ORG" != "$APP_ID" ] || ORG="com.example"
@@ -131,6 +132,7 @@ jobs:
         env:
           BUNDLE_ID: ${{ vars.ASF_IOS_BUNDLE_ID || vars.ASF_APP_ID }}
         run: |
+          python3 "$GITHUB_WORKSPACE/.github/asf/platform_setup.py" pubspec .
           if [ ! -d ios ]; then
             NAME=$(grep -m1 '^name:' pubspec.yaml | awk '{print $2}')
             ORG="${BUNDLE_ID%.*}"; [ -n "$ORG" ] && [ "$ORG" != "$BUNDLE_ID" ] || ORG="com.example"
