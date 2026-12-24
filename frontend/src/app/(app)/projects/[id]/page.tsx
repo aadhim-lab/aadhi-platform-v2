@@ -1,13 +1,14 @@
 "use client";
 import { Archive,
   Bot, CheckSquare, ClipboardList, Code2, FileSearch, GitBranch, Image as ImageIcon, Package, Pause, Play, Plus, RotateCcw,
-  ShieldCheck, Square, Terminal, Wand2,
+  Plug, ShieldCheck, Square, Terminal, Wand2,
 } from "lucide-react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
 import { useAuth } from "@/components/AuthContext";
 import Analysis from "@/components/project/Analysis";
 import ApprovalsList from "@/components/project/Approvals";
+import Connections from "@/components/project/Connections";
 import Delivery from "@/components/project/Delivery";
 import Execution from "@/components/project/Execution";
 import QA from "@/components/project/QA";
@@ -26,6 +27,7 @@ const TABS = [
   { k: "repository", t: "Code & repository", i: GitBranch },
   { k: "results", t: "Design & results", i: ImageIcon },
   { k: "qa", t: "QA centre", i: ShieldCheck },
+  { k: "connections", t: "Connections", i: Plug },
   { k: "approvals", t: "Approvals", i: CheckSquare },
   { k: "delivery", t: "Delivery", i: Package },
 ];
@@ -105,6 +107,7 @@ function ProjectView() {
       {tab === "repository" && <Repository project={p} />}
       {tab === "results" && <Results project={p} />}
       {tab === "qa" && <QA project={p} />}
+      {tab === "connections" && <Connections project={p} />}
       {tab === "approvals" && <ApprovalsList projectId={p.id} onChange={reload} />}
       {tab === "delivery" && <Delivery project={p} />}
       {addReq && (

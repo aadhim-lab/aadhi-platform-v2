@@ -32,6 +32,20 @@ class Repo:
         self.base_sha = _sha("base")
         self.refs = {"main": self.base_sha}
         self.blobs, self.trees, self.commits, self.pulls, self.writes = {}, {}, {}, [], []
+        # GitHub Actions: tags, variables, sealed secrets, workflow runs and their artifacts
+        from nacl.public import PrivateKey
+
+        self.tags, self.variables, self.secrets, self.runs, self.artifact_zips = {}, {}, {}, [], {}
+        self.secret_key = PrivateKey.generate()
+
+    def finish_run(self, tag: str, conclusion: str = "success", artifacts: dict[str, bytes] | None = None):
+        """Simulate the workflow finishing for a tag; artifacts maps artifact name -> zip bytes."""
+        run = next(r for r in self.runs if r["head_branch"] == tag)
+        run.update(status="completed", conclusion=conclusion)
+        for i, (name, data) in enumerate((artifacts or {}).items()):
+            aid = run["id"] * 10 + i
+            self.artifact_zips[aid] = data
+            run.setdefault("artifacts", []).append({"id": aid, "name": name, "expired": False, "size_in_bytes": len(data)})
 
 
 STATE = {"repo": Repo()}
@@ -93,6 +107,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"sha": m.group(1), "tree": {"sha": _sha("tree:" + m.group(1))}})
         if path == f"/repos/{full}/pulls":
             return self._send(200, r.pulls)
+        if path == f"/repos/{full}/actions/secrets/public-key":
+            from nacl.encoding import Base64Encoder
+
+            return self._send(200, {"key_id": "k1", "key": r.secret_key.public_key.encode(Base64Encoder).decode()})
+        if path == f"/repos/{full}/actions/runs":
+            from urllib.parse import parse_qs
+
+            q = parse_qs(urlsplit(self.path).query)
+            runs = [x for x in r.runs if x["head_branch"] == q.get("branch", [""])[0]]
+            return self._send(200, {"total_count": len(runs), "workflow_runs": [
+                {k: v for k, v in x.items() if k != "artifacts"} for x in runs]})
+        if m := re.fullmatch(rf"/repos/{full}/actions/runs/(\d+)/artifacts", path):
+            run = next((x for x in r.runs if x["id"] == int(m.group(1))), None)
+            return self._send(200, {"artifacts": (run or {}).get("artifacts", [])})
+        if m := re.fullmatch(rf"/repos/{full}/actions/artifacts/(\d+)/zip", path):
+            data = r.artifact_zips.get(int(m.group(1)))
+            if data is None:
+                return self._send(404, {"message": "Not Found"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return None
         if re.fullmatch(rf"/repos/{full}/commits/[^/]+/check-runs", path):
             return self._send(200, {"check_runs": [{"name": "CI", "status": "completed", "conclusion": "success"}]})
         return self._send(404, {"message": f"Not Found {path}"})
@@ -116,6 +154,28 @@ class Handler(BaseHTTPRequestHandler):
             sha = _sha(json.dumps(body, sort_keys=True))
             r.commits[sha] = body
             return self._send(201, {"sha": sha})
+        if path == f"/repos/{full}/git/refs" and body["ref"].startswith("refs/tags/"):
+            tag = body["ref"].removeprefix("refs/tags/")
+            if tag in r.tags:
+                return self._send(422, {"message": "Reference already exists"})
+            r.tags[tag] = body["sha"]
+            r.runs.append({"id": 1000 + len(r.runs), "head_branch": tag, "head_sha": body["sha"], "event": "push",
+                           "status": "in_progress", "conclusion": None,
+                           "html_url": f"https://github.com/{full}/actions/runs/{1000 + len(r.runs)}"})
+            return self._send(201, {"ref": body["ref"]})
+        if path == f"/repos/{full}/actions/variables":
+            if body["name"] in r.variables:
+                return self._send(409, {"message": "Already exists"})
+            r.variables[body["name"]] = body["value"]
+            return self._send(201, {})
+        if m := re.fullmatch(rf"/repos/{full}/actions/variables/([A-Z0-9_]+)", path):
+            r.variables[m.group(1)] = body["value"]
+            return self._send(204, {})
+        if m := re.fullmatch(rf"/repos/{full}/actions/secrets/([A-Z0-9_]+)", path):
+            if body.get("key_id") != "k1":
+                return self._send(422, {"message": "bad key id"})
+            r.secrets[m.group(1)] = body["encrypted_value"]
+            return self._send(201, {})
         if path == f"/repos/{full}/git/refs":
             name = body["ref"].removeprefix("refs/heads/")
             if name == "main":
@@ -143,6 +203,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_PATCH(self):  # noqa: N802
         self._write("PATCH")
+
+    def do_PUT(self):  # noqa: N802
+        self._write("PUT")
 
 
 def start():

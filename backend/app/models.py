@@ -10,6 +10,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     JSON,
+    BigInteger,
     Boolean,
     DateTime,
     Float,
@@ -572,3 +573,39 @@ class BackgroundJob(TenantScoped, Base):
     lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     result: Mapped[dict] = mapped_column(JSON, default=dict)
     error: Mapped[str] = mapped_column(Text, default="")
+
+
+# --------------------------------------------------------------------------- customer systems & mobile delivery
+class ProjectConnection(ProjectScoped, Base):
+    """A customer system the generated application uses: an external database, an app integration (OneDrive Excel,
+    Google Sheets, document extraction) or a store / signing account for mobile delivery. Secrets are stored
+    encrypted and are never sent to a model or returned by the API."""
+
+    __tablename__ = "project_connections"
+    __table_args__ = (UniqueConstraint("project_id", "kind", "name"),)
+    kind: Mapped[str] = mapped_column(String(40))
+    name: Mapped[str] = mapped_column(String(80), default="default")
+    config: Mapped[dict] = mapped_column(JSON, default=dict)
+    secrets_enc: Mapped[str] = mapped_column(Text, default="")
+    status: Mapped[str] = mapped_column(String(20), default="untested")  # untested|verified|reachable|failed
+    last_test: Mapped[dict] = mapped_column(JSON, default=dict)
+    created_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class MobileBuild(ProjectScoped, Base):
+    """One CI build of the generated mobile app (Android APK/AAB or iPhone simulator/IPA) on the customer's GitHub."""
+
+    __tablename__ = "mobile_builds"
+    platform: Mapped[str] = mapped_column(String(20))  # android|ios
+    purpose: Mapped[str] = mapped_column(String(20), default="test")  # test|store
+    status: Mapped[str] = mapped_column(String(30), default="queued")
+    # queued|awaiting_approval|building|succeeded|failed|published|rejected
+    ref: Mapped[str] = mapped_column(String(250), default="")
+    commit_sha: Mapped[str] = mapped_column(String(64), default="")
+    run_id: Mapped[int] = mapped_column(BigInteger, default=0)
+    run_url: Mapped[str] = mapped_column(String(500), default="")
+    artifacts: Mapped[list] = mapped_column(JSON, default=list)  # [{artifact_id, name, kind, size}]
+    store: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    approval_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    requested_by: Mapped[str | None] = mapped_column(String(32), nullable=True)

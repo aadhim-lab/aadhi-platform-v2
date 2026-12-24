@@ -29,7 +29,7 @@ from ..models import (
 )
 from ..netguard import UnsafeTarget, check_url, host_is_public, private_targets_allowed
 from ..security import decrypt_secret
-from . import storage
+from . import mobile, storage
 from .github import GitHub, GitHubError
 
 log = logging.getLogger("asf.jobs")
@@ -173,14 +173,26 @@ def publish(db: Session, job: BackgroundJob) -> dict:
     gh = GitHub(decrypt_secret(conn.token_enc))
     files = storage.read_workspace(project.tenant_id, project.id, max_chars=20_000_000)
     files = {k: v for k, v in files.items() if not v.startswith("[truncated")}
+    files.update(mobile.workflow_files(files))  # lets the customer's GitHub build the mobile app
     slug = re.sub(r"[^a-z0-9]+", "-", project.name.lower()).strip("-")[:40] or "project"
     branch = f"asf/{slug}-{project.id[:6]}"
     base = project.target_branch or repo.default_branch
     message = (f"feat({slug}): ASF release {rec.version}\n\nProject: {project.id}\nCorrelation: {project.correlation_id}\n"
                f"Files: {len(files)}\nRelease gates: {'passed' if rec.passed else 'blocked'}\n\nGenerated-by: Autonomous Solutions Factory")
+    title, body = f"[ASF] {project.name} — release {rec.version}", _pr_body(db, project, rec, sorted(files))
     try:
-        res = gh.publish(repo.full_name, base, branch, files, message, f"[ASF] {project.name} — release {rec.version}",
-                         _pr_body(db, project, rec, sorted(files)))
+        try:
+            res = gh.publish(repo.full_name, base, branch, files, message, title, body)
+        except GitHubError as e:
+            # a token without the Workflows permission may not write .github/workflows: publish the code anyway
+            if mobile.WORKFLOW_PATH not in files or e.status not in (403, 404, 422):
+                raise
+            files.pop(mobile.WORKFLOW_PATH)
+            res = gh.publish(repo.full_name, base, branch, files, message, title, body)
+            audit.notify(db, project.tenant_id, "Mobile build workflow was not published",
+                         f"{repo.full_name}: the GitHub token may not write workflow files. Grant Workflows, Actions, "
+                         "Secrets and Variables read & write, then publish again to enable mobile builds.",
+                         link=f"/projects/{project.id}?tab=delivery", kind="blocker")
     except GitHubError as e:
         if e.status in (401, 403, 404):
             audit.notify(db, project.tenant_id, "GitHub publication needs access",
@@ -265,7 +277,8 @@ def analyse_job(db: Session, job: BackgroundJob) -> dict:
     return {"engine": analysis.get("engine")}
 
 
-HANDLERS = {"capture": capture, "publish": publish, "health_check": health_check, "analyse": analyse_job}
+HANDLERS = {"capture": capture, "publish": publish, "health_check": health_check, "analyse": analyse_job,
+            "mobile_build": mobile.build_job, "mobile_watch": mobile.watch_job}
 
 
 def _friendly_error(e: Exception) -> str:
@@ -284,6 +297,11 @@ def run(db: Session, job: BackgroundJob) -> None:
         job.result = HANDLERS[job.kind](db, job) or {}
         job.status = "done"
         job.error = ""
+    except mobile.Reschedule as e:
+        db.commit()  # keep progress such as the run id
+        job = db.get(BackgroundJob, job.id)
+        job.status, job.attempts = "queued", max(0, job.attempts - 1)
+        job.run_after = datetime.now(timezone.utc) + timedelta(seconds=e.seconds)
     except Retry as e:
         db.rollback()
         job = db.get(BackgroundJob, job.id)

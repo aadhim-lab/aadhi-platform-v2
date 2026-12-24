@@ -33,7 +33,7 @@ function GitHubCard() {
       ))}
       {can("integrations.manage") && (
         <form onSubmit={connect} className="col" style={{ marginTop: 10 }}>
-          <Field label="Connect with a fine-grained personal access token" hint="Grant only the repositories ASF should work on, with Contents: read & write, Pull requests: read & write, Metadata: read and Checks: read.">
+          <Field label="Connect with a fine-grained personal access token" hint="Grant only the repositories ASF should work on, with Contents: read & write, Pull requests: read & write, Metadata: read and Checks: read. To build mobile apps, also grant Workflows, Actions, Secrets and Variables: read & write.">
             <input className="in" type="password" autoComplete="off" value={token} onChange={(e) => setToken(e.target.value)} placeholder="github_pat_…" />
           </Field>
           <div><button className="btn primary" disabled={busy || token.length < 20}>{busy && <Spinner />} Connect GitHub</button></div>

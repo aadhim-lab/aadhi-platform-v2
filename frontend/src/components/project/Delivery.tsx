@@ -4,6 +4,7 @@ import { FormEvent, useState } from "react";
 import { useAuth } from "@/components/AuthContext";
 import { Alert, Card, Empty, ErrorBox, Field, Loading, Status } from "@/components/ui";
 import { api, fmtDate, useApi } from "@/lib/api";
+import Mobile from "./Mobile";
 import { Gates } from "./QA";
 
 export default function Delivery({ project }: { project: any }) {
@@ -33,6 +34,7 @@ export default function Delivery({ project }: { project: any }) {
         </Card>
         <Card title="Production gates"><Gates gates={data.gates} /></Card>
       </div>
+      <Mobile project={project} />
       <Card title="Deployments" icon={<Rocket size={16} />} actions={latest && can("deploy.execute") && (
         <form className="row" onSubmit={(e: FormEvent) => { e.preventDefault(); call("/deployments", { environment: env, target: "docker_compose" }); }}>
           <select className="in" value={env} onChange={(e) => setEnv(e.target.value)} style={{ width: 150 }}><option value="production">Production</option><option value="staging">Staging</option><option value="preview">Preview</option></select>

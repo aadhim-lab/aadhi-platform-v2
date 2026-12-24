@@ -34,7 +34,7 @@ from ..models import (
     UsageRecord,
 )
 from ..security import decrypt_secret
-from . import gates, orchestrator, scanners, storage
+from . import connections, gates, orchestrator, scanners, storage
 from .github import GitHub, GitHubError
 from .model_gateway import ModelError, ModelUnavailable, complete_json
 
@@ -71,6 +71,8 @@ def build_context(db: Session, project: Project, task: Task, include_files: bool
         "## Acceptance criteria\n" + "\n".join(f"- {c.code}: {c.text}" for c in _criteria(db, project)),
         "## Assumptions\n" + "\n".join(f"- {x['text'] if isinstance(x, dict) else x}" for x in a.get("assumptions", [])),
     ]
+    if brief := connections.agent_brief(db, project.id):  # settings and variable names only, never secrets
+        parts.append(brief)
     for d in _deps(db, task):
         out = d.output or {}
         parts.append(f"## Output of {d.key} — {d.title}\n{str(out.get('summary', ''))[:4000]}"

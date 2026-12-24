@@ -30,8 +30,8 @@ The public home page (`/`) explains what ASF does, how it works, who it is for, 
 | Request | What ASF plans and does |
 |---|---|
 | New web product | Requirements, architecture, UX wireframes, database, API, web app, review → fix loop, QA, security, deployment manifests, docs, release package |
-| Android / iOS app | Adds the Mobile Developer agent (Kotlin, Flutter or React Native source). Compiling, store signing and publishing are done by your pipeline |
-| AI, payments, integrations | Adds AI, payment (hosted checkout, no card storage) and integration tasks when the requirement asks for them |
+| Android / iPhone app | A Flutter app plus an admin web app and a public website with store badges. Test APKs and iPhone simulator builds are built on your GitHub and can be downloaded or emailed to testers. Approved releases go to Google Play and TestFlight with your own store accounts ([guide](docs/MOBILE_AND_INTEGRATIONS.md)) |
+| AI, payments, integrations | Adds AI, payment (hosted checkout, no card storage) and integration tasks when the requirement asks for them. Connect your own external database, OneDrive / SharePoint Excel, Google Sheets or document extraction in the project's Connections tab; credentials are never shown to the agents |
 | API-only service | Backend, database and API without UI tasks |
 | Enhancement | Needs a connected GitHub repository: discovery of the existing code, impact analysis, change, PR to an `asf/*` branch |
 | Defect fix | Needs a connected repository: reproduce, root cause, minimal fix, review, PR |
@@ -92,4 +92,5 @@ CI (`.github/workflows/ci.yml`) runs lint, tests, type checks and builds, then p
 - [Operations runbook](docs/RUNBOOK.md) (deploy, backup, restore, rollback)
 - [Security and threat model](docs/SECURITY.md)
 - [Requirement status matrix](docs/REQUIREMENTS_STATUS.md)
+- [Mobile apps, store publishing and customer systems](docs/MOBILE_AND_INTEGRATIONS.md)
 - [Architecture decision records](docs/adr/)

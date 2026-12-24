@@ -57,3 +57,12 @@ def check_url(url: str, allow_private: bool = False) -> str:
     if not allow_private and not host_is_public(parts.hostname):
         raise UnsafeTarget(f"{parts.hostname} is not a public internet address")
     return url
+
+
+def check_host(host: str, allow_private: bool = False) -> str:
+    """Guard for raw TCP targets such as a customer's external database."""
+    if not host or any(c in host for c in "/@ "):
+        raise UnsafeTarget("Host must be a plain hostname or IP address")
+    if not allow_private and not host_is_public(host):
+        raise UnsafeTarget(f"{host} is not a public internet address")
+    return host

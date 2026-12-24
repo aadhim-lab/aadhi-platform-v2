@@ -12,7 +12,7 @@ from ..api_utils import to_dict
 from ..db import get_db
 from ..deps import Principal, require
 from ..models import Approval, Deployment, Project
-from ..services import orchestrator
+from ..services import mobile, orchestrator
 
 router = APIRouter(prefix="/approvals", tags=["approvals"])
 
@@ -43,7 +43,7 @@ def decide(approval_id: str, body: DecisionIn, p: Principal = Depends(require("a
         raise HTTPException(404, "Approval not found")
     if a.status != "pending":
         raise HTTPException(409, f"Approval already {a.status}")
-    if a.kind == "deployment" and not p.can("deploy.execute"):
+    if a.kind in ("deployment", "store_release") and not p.can("deploy.execute"):
         raise HTTPException(403, "Deployment approvals need deployment permission")
     a.status, a.comment = body.decision, body.comment
     a.decided_by, a.decided_at = p.user.id, datetime.now(timezone.utc)
@@ -61,6 +61,8 @@ def decide(approval_id: str, body: DecisionIn, p: Principal = Depends(require("a
         dep = db.get(Deployment, a.payload.get("deployment_id"))
         if dep:
             dep.status = "approved" if body.decision == "approved" else "rejected"
+    elif a.kind == "store_release":
+        mobile.decide_store_release(db, a, body.decision == "approved")
     audit.record(db, f"approval.{body.decision}", resource_type="approval", resource_id=a.id,
                  data={"kind": a.kind, "comment": body.comment}, **p.audit_kwargs())
     db.commit()

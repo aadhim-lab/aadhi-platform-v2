@@ -10,6 +10,7 @@ const STATUS_COLOR: Record<string, string> = {
   pending: "b-blue", planned: "b-blue", analysed: "b-blue", open: "b-orange", awaiting_approval: "b-orange",
   paused: "b-orange", draft: "", prepared: "b-blue", unverified: "b-orange",
   blocked: "b-red", failed: "b-red", rejected: "b-red", release_blocked: "b-red", cancelled: "", critical: "b-red",
+  building: "b-gold", succeeded: "b-green", published: "b-purple", reachable: "b-blue", untested: "",
   high: "b-red", medium: "b-orange", low: "b-blue", rolled_back: "b-orange", superseded: "", revoked: "b-red",
 };
 

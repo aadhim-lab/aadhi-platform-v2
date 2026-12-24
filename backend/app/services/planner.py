@@ -96,13 +96,31 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
             "Backend source code and OpenAPI contract", deps=[k for k in ("T-ARCH", "T-DB") if k in {s.key for s in specs}])
         build_keys.append("T-API")
         if "frontend_development" in caps or "ui_ux_design" in caps:
-            add("T-WEB", "Frontend application", "develop", "frontend_development", MILESTONES[2],
-                "Implement the user interface against the API contract following the design system.",
-                "Frontend source code", deps=[k for k in ("T-UX", "T-API") if k in {s.key for s in specs}])
+            if "mobile_development" in caps:
+                add("T-WEB", "Admin web app & public website", "develop", "frontend_development", MILESTONES[2],
+                    "Implement, against the API contract and design system: (1) the admin web app the business uses "
+                    "to manage everything the mobile app creates (role-based login, dashboards, list/search/filter, "
+                    "record detail and edit, review and correction queues, sync status with any connected external "
+                    "system and a re-sync action, user management, CSV export, audit trail); and (2) the public "
+                    "website that explains the product and links to the mobile app with Google Play and App Store "
+                    "badges read from STORE_ANDROID_URL and STORE_IOS_URL (hide a badge whose URL is not set; show "
+                    "'coming soon' when neither is). Put them under web/ (admin at /admin, public site at /).",
+                    "Admin web app and public website source code",
+                    deps=[k for k in ("T-UX", "T-API") if k in {s.key for s in specs}])
+            else:
+                add("T-WEB", "Frontend application", "develop", "frontend_development", MILESTONES[2],
+                    "Implement the user interface against the API contract following the design system.",
+                    "Frontend source code", deps=[k for k in ("T-UX", "T-API") if k in {s.key for s in specs}])
             build_keys.append("T-WEB")
         if "mobile_development" in caps:
             add("T-MOB", "Mobile application", "develop", "mobile_development", MILESTONES[2],
-                "Implement the mobile client against the API contract.", "Mobile source code",
+                "Implement the mobile app in Flutter (Dart, null-safe, Material 3) for Android and iPhone under mobile/: "
+                "mobile/pubspec.yaml (name in snake_case, current stable packages), mobile/lib/ (screens, state, an "
+                "API client that reads the backend URL from String.fromEnvironment('API_BASE_URL'), secure token "
+                "storage, offline-friendly error states) and mobile/test/ widget and unit tests. Use image_picker for "
+                "camera capture and compress photos before upload. Do not write the android/ or ios/ folders: the "
+                "platform's build adds them. Never put secrets in the app; it only talks to the backend.",
+                "Flutter mobile app source code",
                 deps=[k for k in ("T-UX", "T-API") if k in {s.key for s in specs}])
             build_keys.append("T-MOB")
         if "ai_engineering" in caps:
@@ -117,7 +135,10 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
             build_keys.append("T-PAY")
         if "third_party_integration" in caps:
             add("T-INT", "Third-party integrations", "develop", "third_party_integration", MILESTONES[2],
-                "Implement required third-party integrations behind adapters with retries and timeouts.",
+                "Implement required third-party integrations and external systems behind adapters with retries, "
+                "timeouts and an outbox so every record is eventually synced; follow the 'Customer systems' guidance "
+                "in the context when present, read all credentials from environment variables, and expose sync status "
+                "to the admin web app.",
                 "Integration adapters", deps=["T-API"])
             build_keys.append("T-INT")
 
@@ -131,7 +152,8 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
         "Run secret scanning and static analysis; threat-model the solution.", "Security findings report",
         deps=["T-REVIEW"], permissions=["workspace:read"])
     add("T-OPS", "Containerisation, CI/CD & deployment manifests", "develop", "devops", MILESTONES[4],
-        "Produce Dockerfiles, compose/Kubernetes manifests, CI pipeline, health checks and environment template.",
+        "Produce Dockerfiles, compose/Kubernetes manifests, CI pipeline, health checks and environment template. "
+        "Mobile app builds are handled by the platform's own .github/workflows/asf-mobile.yml; do not write that file.",
         "Deployment manifests", deps=build_keys)
     add("T-DOCS", "Documentation & handover", "docs", "technical_writing", MILESTONES[4],
         "Write README, runbook, rollback plan, user and administrator guides.", "Documentation set",

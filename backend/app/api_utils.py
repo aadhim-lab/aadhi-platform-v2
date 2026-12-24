@@ -6,7 +6,7 @@ from typing import Any
 from fastapi import HTTPException
 from sqlalchemy import inspect
 
-SENSITIVE = {"password_hash", "mfa_secret_enc", "token_enc", "api_key_enc", "credentials_enc", "path"}
+SENSITIVE = {"password_hash", "mfa_secret_enc", "token_enc", "api_key_enc", "credentials_enc", "secrets_enc", "path"}
 
 
 def to_dict(obj: Any, exclude: set[str] | None = None, extra: dict | None = None) -> dict:

@@ -50,11 +50,16 @@ CAPABILITY_TRIGGERS = {
     "backend_development": ["api", "backend", "server", "database", "login", "auth", "crm", "erp", "platform", "workflow"],
     "database_development": ["database", "data", "records", "crm", "erp", "inventory", "orders", "reports"],
     "ui_ux_design": ["ui", "ux", "design", "dashboard", "screen", "mobile", "website", "portal"],
-    "mobile_development": ["mobile", "android", "ios", "flutter", "react native"],
+    "mobile_development": ["mobile", "android", "ios", "iphone", "ipad", "flutter", "react native", "apk", "play store",
+                           "app store", "testflight"],
     "desktop_development": ["desktop", "windows app", "electron"],
-    "ai_engineering": ["ai", "llm", "chatbot", "rag", "recommendation", "machine learning", "agent", "nlp"],
+    "ai_engineering": ["ai", "llm", "chatbot", "rag", "recommendation", "machine learning", "agent", "nlp", "ocr",
+                       "extract data", "extracts data", "extract the data", "extracts the data", "data extraction", "scan receipt", "scan document",
+                       "document scan"],
     "payment_integration": ["payment", "stripe", "razorpay", "paypal", "checkout", "subscription billing"],
-    "third_party_integration": ["integrat", "webhook", "third-party", "slack", "jira", "salesforce", "mcp", "erp sync"],
+    "third_party_integration": ["integrat", "webhook", "third-party", "slack", "jira", "salesforce", "mcp", "erp sync",
+                                "onedrive", "sharepoint", "excel", "google sheets", "microsoft 365", "office 365",
+                                "external database", "external db", "existing database", "sql server", "oracle"],
     "ecommerce_development": ["e-commerce", "ecommerce", "cart", "checkout", "catalog"],
     "data_engineering": ["analytics", "etl", "pipeline", "warehouse", "reporting"],
     "devops": ["deploy", "docker", "kubernetes", "ci/cd", "cloud", "aws", "azure", "gcp", "vps", "hosting"],
@@ -114,6 +119,8 @@ def required_capabilities(text: str, kind: str) -> list[str]:
     for cap, kws in CAPABILITY_TRIGGERS.items():
         if any(has_keyword(t, k) for k in kws):
             caps.add(cap)
+    if "mobile_development" in caps:
+        caps.add("frontend_development")  # standard practice: a web admin console and public site with store links
     if caps & {"frontend_development", "mobile_development"}:
         caps.add("ui_ux_design")
         static_site = any(has_keyword(t, k) for k in ("static", "landing page", "brochure")) and not any(

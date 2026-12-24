@@ -54,6 +54,9 @@ class GitHub:
     def patch(self, path: str, body: dict) -> dict:
         return self._req("PATCH", path, json=body).json()
 
+    def put(self, path: str, body: dict) -> None:
+        self._req("PUT", path, json=body)
+
     # ---------------------------------------------------------------- identity & repos
     def whoami(self) -> dict:
         return self.get("/user")
@@ -155,3 +158,44 @@ class GitHub:
             "total": len(runs),
             "runs": [{"name": r["name"], "status": r["status"], "conclusion": r.get("conclusion")} for r in runs],
         }
+
+    # ---------------------------------------------------------------- mobile builds (GitHub Actions)
+    def create_tag(self, full_name: str, tag: str, sha: str) -> None:
+        """Lightweight tag that triggers the generated build workflow. Only asf-* tags are ever created."""
+        if not tag.startswith("asf-"):
+            raise GitHubError("The platform may only create asf-* tags")
+        self.post(f"/repos/{full_name}/git/refs", {"ref": f"refs/tags/{tag}", "sha": sha})
+
+    def branch_head(self, full_name: str, branch: str) -> str:
+        return self.get(f"/repos/{full_name}/git/ref/heads/{branch}")["object"]["sha"]
+
+    def set_variable(self, full_name: str, name: str, value: str) -> None:
+        try:
+            self.post(f"/repos/{full_name}/actions/variables", {"name": name, "value": value})
+        except GitHubError as e:
+            if e.status not in (409, 422):
+                raise
+            self.patch(f"/repos/{full_name}/actions/variables/{name}", {"name": name, "value": value})
+
+    def set_secret(self, full_name: str, name: str, value: str) -> None:
+        """Repository Actions secret, encrypted client-side with the repository's public key (libsodium sealed box)."""
+        from nacl import encoding, public
+
+        key = self.get(f"/repos/{full_name}/actions/secrets/public-key")
+        box = public.SealedBox(public.PublicKey(key["key"].encode(), encoding.Base64Encoder()))
+        sealed = base64.b64encode(box.encrypt(value.encode())).decode()
+        self.put(f"/repos/{full_name}/actions/secrets/{name}", {"encrypted_value": sealed, "key_id": key["key_id"]})
+
+    def runs_for_tag(self, full_name: str, tag: str) -> list[dict]:
+        data = self.get(f"/repos/{full_name}/actions/runs", branch=tag, event="push", per_page=20)
+        return [r for r in data.get("workflow_runs", []) if r.get("head_branch") == tag]
+
+    def run_artifacts(self, full_name: str, run_id: int) -> list[dict]:
+        return self.get(f"/repos/{full_name}/actions/runs/{run_id}/artifacts", per_page=50).get("artifacts", [])
+
+    def download_artifact(self, full_name: str, artifact_id: int, max_bytes: int = 400_000_000) -> bytes:
+        """Artifact zip. GitHub redirects to short-lived storage; httpx drops the token on the cross-origin hop."""
+        r = self._req("GET", f"/repos/{full_name}/actions/artifacts/{artifact_id}/zip", follow_redirects=True)
+        if len(r.content) > max_bytes:
+            raise GitHubError("Build artifact is larger than the platform accepts")
+        return r.content
