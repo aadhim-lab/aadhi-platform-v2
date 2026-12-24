@@ -59,6 +59,12 @@ class Settings(BaseSettings):
     local_model_url_code: str = ""
     local_model_url_review: str = ""
     local_model_url_general: str = ""
+    # Optional Ollama num_thread, matched to each server's CPU cap (0 = Ollama default). The role settings apply
+    # only to that role's own server; local_model_threads applies to the shared server.
+    local_model_threads: int = 0
+    local_model_threads_code: int = 0
+    local_model_threads_review: int = 0
+    local_model_threads_general: int = 0
     local_model_code: str = "qwen3-coder:30b"  # develop, fix, QA tests
     local_model_review: str = "devstral-small-2:24b"  # independent review / security (different model family)
     local_model_general: str = "qwen3:14b"  # requirement analysis, architecture, documentation
@@ -106,6 +112,10 @@ class Settings(BaseSettings):
         """The Ollama server for a model role: its own URL if set, else the shared one."""
         return {"code": self.local_model_url_code, "review": self.local_model_url_review,
                 "general": self.local_model_url_general}.get(role, "") or self.local_model_url
+
+    def local_threads(self, role: str) -> int:
+        return {"code": self.local_model_threads_code, "review": self.local_model_threads_review,
+                "general": self.local_model_threads_general}.get(role, 0)
 
     @property
     def local_models_enabled(self) -> bool:

@@ -48,6 +48,7 @@ class ProviderConfig:
     api_key: str
     base_url: str
     source: str  # tenant | platform
+    num_thread: int = 0  # Ollama only: CPU threads for this server (0 = Ollama's default)
 
 
 @dataclass
@@ -97,8 +98,14 @@ def local_providers(role: str) -> list[ProviderConfig]:
     model = {"code": s.local_model_code, "review": s.local_model_review}.get(role, s.local_model_general)
     if not model:
         return []
-    urls = [u for u in dict.fromkeys([s.local_url(role), s.local_model_url]) if u]
-    return [ProviderConfig("ollama", model, "", u, "local") for u in urls]
+    out = []
+    for url in dict.fromkeys([s.local_url(role), s.local_model_url]):
+        if url:
+            # threads matched to that server's CPU cap: the role's own setting only for the role's own server
+            own = url != s.local_model_url
+            threads = s.local_threads(role) if own else s.local_model_threads
+            out.append(ProviderConfig("ollama", model, "", url, "local", num_thread=threads))
+    return out
 
 
 def local_provider(role: str) -> ProviderConfig | None:
@@ -217,6 +224,8 @@ def _ollama(cfg: ProviderConfig, system: str, prompt: str, max_tokens: int, json
                     "temperature": 0.2},
         "keep_alive": "30m",
     }
+    if cfg.num_thread > 0:
+        body["options"]["num_thread"] = cfg.num_thread
     if json_mode:
         body["format"] = "json"
     if cfg.model.startswith("qwen3:"):

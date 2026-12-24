@@ -109,6 +109,10 @@ def test_each_model_role_can_use_its_own_server(monkeypatch):
     chain = model_gateway.resolve_chain(None, None, "review")
     assert [c.base_url for c in chain[:2]] == ["http://review-box:11434", "http://shared:11434"]
     assert all(c.model == s.local_model_review for c in chain[:2])
+    monkeypatch.setattr(s, "local_model_threads_review", 3)
+    monkeypatch.setattr(s, "local_model_threads", 4)
+    own, shared = model_gateway.local_providers("review")
+    assert (own.num_thread, shared.num_thread) == (3, 4)  # each server gets threads for its own CPU cap
     monkeypatch.setattr(s, "local_model_url", "")
     assert model_gateway.local_provider("code") is None and s.local_models_enabled
     assert model_gateway.local_provider("review").base_url == "http://review-box:11434"
