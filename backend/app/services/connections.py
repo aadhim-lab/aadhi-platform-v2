@@ -18,7 +18,7 @@ import jwt
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from ..models import ProjectConnection
+from ..models import ProjectConnection, ProjectRequirement
 from ..netguard import UnsafeTarget, check_host
 from ..security import decrypt_secret, encrypt_secret
 
@@ -236,17 +236,55 @@ def project_connections(db: Session, project_id: str) -> list[ProjectConnection]
                            .order_by(ProjectConnection.kind, ProjectConnection.name)))
 
 
+# requirement wording that means the application needs a kind of customer system (checked in this order)
+IMPLIED_BY = {
+    "realtime_video": ("video call", "video meeting", "video conferenc", "webrtc", "livekit", "zoom"),
+    "google_drive_excel": ("excel in gdrive", "excel in google drive", "excel workbook (.xlsx) stored in",
+                           ".xlsx in google drive", "excel file in google drive", "excel in drive"),
+    "google_sheets": ("google sheet",),
+    "microsoft_excel": ("onedrive", "sharepoint", "office 365", "microsoft 365"),
+    "document_extraction": ("text extraction", "extract text", "extracts the text", "ocr", "extract data",
+                            "extracts data", "extract the data", "extracts the data", "scan receipt", "receipt"),
+    "external_database": ("external database", "external db", "existing database"),
+}
+
+
+def implied_kinds(text: str) -> list[str]:
+    t = " ".join(text.lower().split())
+    out = [k for k, words in IMPLIED_BY.items() if any(w in t for w in words)]
+    if "google_drive_excel" in out and "google_sheets" in out and "google sheet" not in t:
+        out.remove("google_sheets")
+    return out
+
+
+def _requirement_text(db: Session, project_id: str) -> str:
+    return "\n".join(db.scalars(select(ProjectRequirement.content).where(ProjectRequirement.project_id == project_id)))
+
+
 def agent_brief(db: Session, project_id: str) -> str:
-    """What the agents may know about the customer's systems: kinds, settings and variable names — never secrets."""
+    """What the agents may know about the customer's systems: kinds, settings and variable names — never secrets.
+
+    Systems the requirement needs but that are not connected yet are included too, so the code is written against
+    the same variables; the customer adds the details in the Connections tab before deploying."""
     lines = []
+    connected = set()
     for c in project_connections(db, project_id):
         spec = KINDS[c.kind]
+        connected.add(c.kind)
         if spec.group == "store":
             continue
         settings = {k: v for k, v in c.config.items() if k in spec.env or k == "mode"}
         env = ", ".join(spec.env.values())
         lines.append(f"### {spec.label} ({c.name})\nSettings: {json.dumps(settings)}\nEnvironment variables to read: {env}\n"
                      f"{spec.guidance}")
+    for kind in implied_kinds(_requirement_text(db, project_id)):
+        if kind in connected:
+            continue
+        spec = KINDS[kind]
+        lines.append(f"### {spec.label} (not connected yet)\nThe customer adds the details in the Connections tab before "
+                     f"deployment. Until then the app must start, report the integration as not configured in its health "
+                     f"check and admin web app, and never fake results.\nEnvironment variables to read: "
+                     f"{', '.join(spec.env.values())}\n{spec.guidance}")
     if not lines:
         return ""
     return ("## Customer systems this application must use\nCredentials are provided at deploy time through the "

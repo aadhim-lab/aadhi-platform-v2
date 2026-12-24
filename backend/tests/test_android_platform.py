@@ -233,3 +233,28 @@ def test_new_kinds_are_in_the_catalogue_with_env_vars_and_no_secret_in_the_brief
     assert {"google_drive_excel", "realtime_video"} <= set(connections.KINDS)
     assert connections.KINDS["realtime_video"].env["api_secret"] == "LIVEKIT_API_SECRET"
     assert connections.KINDS["google_drive_excel"].env["file_id"] == "GDRIVE_XLSX_FILE_ID"
+
+
+def test_systems_the_requirement_needs_are_briefed_before_they_are_connected(client):
+    from sqlalchemy import select as _select
+
+    from app.db import SessionLocal
+    from app.models import Project, ProjectConnection, Task
+    from app.services import runtime
+    from tests.conftest import register
+
+    register(client, "Implied Org", "implied@example.com")
+    req = ("Build an Android app with video meetings for teams, and save image text extraction results into an "
+           "Excel file in Google Drive.")
+    pid = client.post("/api/v1/projects", json={"name": "Implied", "requirement": req}).json()["id"]
+    assert connections.implied_kinds(req) == ["realtime_video", "google_drive_excel", "document_extraction"]
+    with SessionLocal() as db:
+        proj = db.get(Project, pid)
+        task = Task(tenant_id=proj.tenant_id, project_id=pid, key="T-INT", title="x", kind="develop",
+                    capability="third_party_integration", input_context={})
+        ctx = runtime.build_context(db, proj, task, include_files=False)
+        assert db.scalars(_select(ProjectConnection).where(ProjectConnection.project_id == pid)).first() is None
+    assert "LIVEKIT_API_SECRET" in ctx and "GDRIVE_XLSX_FILE_ID" in ctx and "EXTRACTION_PROVIDER" in ctx
+    assert "(not connected yet)" in ctx and "never fake results" in ctx
+    assert "GOOGLE_SHEETS_ID" not in ctx
+    assert connections.implied_kinds("A simple notes app") == []
