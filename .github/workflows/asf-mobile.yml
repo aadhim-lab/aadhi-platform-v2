@@ -9,6 +9,7 @@ name: ASF mobile build
 on:
   push:
     tags: ["asf-build-*", "asf-store-*"]
+    branches: ["asf-build-*"]  # smoke test only: this sandbox cannot push tags
   workflow_dispatch:
 
 permissions:
