@@ -354,3 +354,37 @@ def parse_json(text: str) -> dict:
         except json.JSONDecodeError:
             pass
     raise ModelError("Model output was not valid JSON")
+
+
+def check_local_models() -> list[dict]:
+    """Load each role's local model at the production context size and time a short answer.
+
+    Reports load time, decode speed (tokens/s) and the memory Ollama reports for the loaded model, per server.
+    Used by the platform admin model check; it does not touch tenant data.
+    """
+    s = get_settings()
+    out = []
+    for role in ROLES:
+        for cfg in local_providers(role):
+            base = cfg.base_url.rstrip("/").removesuffix("/v1")
+            row = {"role": role, "model": cfg.model, "server": base, "num_thread": cfg.num_thread or "default"}
+            opts = {"num_ctx": s.local_model_context, "num_predict": 48, "temperature": 0}
+            if cfg.num_thread > 0:
+                opts["num_thread"] = cfg.num_thread
+            try:
+                r = httpx.post(f"{base}/api/generate", timeout=1800, json={
+                    "model": cfg.model, "stream": False, "keep_alive": "5m", "options": opts,
+                    "prompt": "Write one sentence about reliable software delivery." + (" /no_think" if cfg.model.startswith("qwen3:") else "")})
+                r.raise_for_status()
+                d = r.json()
+                ev, dur = d.get("eval_count", 0), d.get("eval_duration", 0) or 1
+                row.update(ok=True, load_seconds=round(d.get("load_duration", 0) / 1e9, 1),
+                           tokens_per_second=round(ev / (dur / 1e9), 2), answer=d.get("response", "")[:160])
+                ps = httpx.get(f"{base}/api/ps", timeout=10).json().get("models", [])
+                m = next((x for x in ps if x.get("name") == cfg.model or x.get("model") == cfg.model), None)
+                if m:
+                    row["memory_gb"] = round(m.get("size", 0) / 1024**3, 1)
+            except Exception as e:  # noqa: BLE001
+                row.update(ok=False, error=f"{type(e).__name__}: {str(e)[:200]}")
+            out.append(row)
+    return out

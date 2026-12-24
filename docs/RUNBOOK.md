@@ -103,7 +103,7 @@ The production stack runs its own `ollama` service on the private `asf-net` netw
 
 Routing is local-first: each agent call tries the role's local model; if it is unreachable, not installed, runs out of tokens or returns output that is not valid JSON, the model is asked once more to repair its answer, and only then does the call fall back: the organisation's own key, else the platform primary (`ASF_MODEL_PROVIDER`, Anthropic), then OpenAI (`ASF_OPENAI_API_KEY`), then DeepSeek (`ASF_DEEPSEEK_API_KEY`). Trial organisations never reach the paid platform keys. Local calls may run up to 60 minutes (`ASF_LOCAL_MODEL_TIMEOUT_SECONDS`). On start, the worker logs `model.check` for each platform provider (ok or the error, never the key). Fallbacks are written to the task's agent log ("Model attempt failed, trying next: ...").
 
-The host has 8 vCPUs, 32 GB RAM and no GPU, so `OLLAMA_MAX_LOADED_MODELS=1` and the container is capped at 26 GB. Expect roughly 5-15 tokens/s on CPU: a large build task can take tens of minutes. Change models with `ASF_LOCAL_MODEL_CODE|REVIEW|GENERAL` and redeploy; set `ASF_LOCAL_MODEL_URL=` (empty) to turn local models off.
+The host has 8 vCPUs, 32 GB RAM and no GPU, so `OLLAMA_MAX_LOADED_MODELS=1` and the container is capped at 24 GB (`ASF_OLLAMA_MEM`). Expect roughly 5-15 tokens/s on CPU: a large build task can take tens of minutes. Change models with `ASF_LOCAL_MODEL_CODE|REVIEW|GENERAL` and redeploy; set `ASF_LOCAL_MODEL_URL=` (empty) to turn local models off.
 
 Check pulls: Docker Manager → `asf` → logs for `ollama-pull` ("pulls done", or "FAILED <model>").
 

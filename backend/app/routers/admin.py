@@ -275,3 +275,29 @@ def usage(days: int = 30, p: Principal = Depends(require("billing.view")), db: S
         "daily": [{"date": str(d), "cost_usd": round(c or 0, 4)} for d, c in daily],
         "note": "Model costs are metered from provider-reported token usage at list prices; reconcile with provider invoices.",
     }
+
+
+# ------------------------------------------------------------------------------------------- local model check
+@router.post("/models/local-check", status_code=202)
+def start_local_model_check(p: Principal = Depends(require("platform.manage")), db: Session = Depends(get_db)):
+    """Load every local model at the production context and measure speed and memory (runs on the jobs service)."""
+    from ..models import BackgroundJob
+
+    job = BackgroundJob(tenant_id=p.tenant_id, kind="model_check", payload={}, max_attempts=1)
+    db.add(job)
+    audit.record(db, "platform.model_check", **p.audit_kwargs())
+    db.commit()
+    from ..services import orchestrator
+
+    orchestrator.signal("jobs")
+    return to_dict(job)
+
+
+@router.get("/models/local-check/{job_id}")
+def local_model_check(job_id: str, p: Principal = Depends(require("platform.manage")), db: Session = Depends(get_db)):
+    from ..models import BackgroundJob
+
+    job = db.get(BackgroundJob, job_id)
+    if not job or job.kind != "model_check":
+        raise HTTPException(404, "Not found")
+    return to_dict(job)

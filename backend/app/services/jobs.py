@@ -286,8 +286,15 @@ def analyse_job(db: Session, job: BackgroundJob) -> dict:
     return {"engine": analysis.get("engine")}
 
 
+def model_check(db: Session, job: BackgroundJob) -> dict:
+    from .model_gateway import check_local_models
+
+    return {"models": check_local_models()}
+
+
 HANDLERS = {"capture": capture, "publish": publish, "health_check": health_check, "analyse": analyse_job,
-            "mobile_build": mobile.build_job, "mobile_watch": mobile.watch_job}
+            "mobile_build": mobile.build_job, "mobile_watch": mobile.watch_job,
+            "model_check": model_check}
 
 
 def _friendly_error(e: Exception) -> str:

@@ -159,7 +159,7 @@ services:
       OLLAMA_KEEP_ALIVE: 30m
       OLLAMA_LOAD_TIMEOUT: 15m  # loading a 30B model on capped CPUs can exceed the 5-minute default
     volumes: [ollama:/root/.ollama]
-    mem_limit: 26g
+    mem_limit: ${ASF_OLLAMA_MEM:-24g}  # leaves room for api, workers and PostgreSQL on a 32 GB host
     cpus: ${ASF_OLLAMA_CPUS:-4}
     healthcheck:
       test: ["CMD", "ollama", "list"]

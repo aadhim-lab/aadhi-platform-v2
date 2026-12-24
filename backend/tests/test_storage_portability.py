@@ -128,3 +128,28 @@ def test_worker_roles_split_tasks_and_jobs(monkeypatch):
     assert worker.roles() == {"tasks"}
     monkeypatch.setattr(s, "worker_roles", "bogus")
     assert worker.roles() == {"tasks", "jobs"}
+
+
+def test_local_model_check_reports_speed_and_memory(monkeypatch):
+    import httpx
+
+    s = get_settings()
+    monkeypatch.setattr(s, "local_model_url", "http://shared:11434")
+    monkeypatch.setattr(s, "local_model_threads", 4)
+    sent = []
+
+    def post(url, json=None, timeout=None):
+        sent.append(json)
+        return httpx.Response(200, json={"response": "OK.", "eval_count": 40, "eval_duration": 8_000_000_000,
+                                         "load_duration": 30_000_000_000}, request=httpx.Request("POST", url))
+
+    def get(url, timeout=None):
+        return httpx.Response(200, json={"models": [{"name": s.local_model_code, "size": 20 * 1024**3}]},
+                              request=httpx.Request("GET", url))
+
+    monkeypatch.setattr(httpx, "post", post)
+    monkeypatch.setattr(httpx, "get", get)
+    rows = model_gateway.check_local_models()
+    code = next(r for r in rows if r["role"] == "code")
+    assert code["ok"] and code["tokens_per_second"] == 5.0 and code["load_seconds"] == 30.0 and code["memory_gb"] == 20.0
+    assert all(b["options"]["num_thread"] == 4 and b["options"]["num_ctx"] == s.local_model_context for b in sent)
