@@ -43,6 +43,7 @@ class Kind:
     guidance: str = ""
 
 
+XLSX_MIME = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
 DB_ENGINES = ("postgresql", "mysql", "mariadb", "sqlserver", "oracle", "mongodb")
 DEFAULT_PORTS = {"postgresql": 5432, "mysql": 3306, "mariadb": 3306, "sqlserver": 1433, "oracle": 1521, "mongodb": 27017}
 
@@ -95,6 +96,40 @@ KINDS: dict[str, Kind] = {k.key: k for k in [
                  "https://www.googleapis.com/auth/spreadsheets); append with spreadsheets.values.append "
                  "(valueInputOption=USER_ENTERED). Backend only, behind an adapter with retries and an outbox, with sync "
                  "status visible in the admin web app."),
+    Kind("google_drive_excel", "Google Drive – Excel workbook (.xlsx)", "integration", (
+        FieldSpec("file_id", "Drive file ID", help="From the file's link: drive.google.com/file/d/<file ID>/view"),
+        FieldSpec("sheet", "Worksheet name", help="e.g. Sheet1 — the first row holds the column headers"),
+        FieldSpec("service_account_json", "Service account JSON key", secret=True,
+                  help="Share the file with the service account's email address as an Editor"),
+    ), env={"file_id": "GDRIVE_XLSX_FILE_ID", "sheet": "GDRIVE_XLSX_SHEET",
+            "service_account_json": "GOOGLE_SERVICE_ACCOUNT_JSON"},
+        guidance="The workbook is a real .xlsx file stored in Google Drive (not a Google Sheet). Use the Drive API v3 "
+                 "with the service account (scope https://www.googleapis.com/auth/drive): download it with GET "
+                 "https://www.googleapis.com/drive/v3/files/{GDRIVE_XLSX_FILE_ID}?alt=media&supportsAllDrives=true, "
+                 "append rows under the header row of GDRIVE_XLSX_SHEET with openpyxl (match columns by header name, "
+                 "keep existing rows and formatting untouched), and upload it back with PATCH "
+                 "https://www.googleapis.com/upload/drive/v3/files/{id}?uploadType=media&supportsAllDrives=true. "
+                 "Drive has no row-level append for .xlsx, so run all writes through one backend worker that takes "
+                 "an advisory lock, re-downloads before each write, checks the file's version has not changed before "
+                 "uploading and retries if it has; batch pending rows from an outbox; never let the mobile app touch "
+                 "Drive. The admin web app shows each record's sync status, can re-sync failed rows and links to the "
+                 "file (https://drive.google.com/file/d/{id}/view)."),
+    Kind("realtime_video", "Video and audio meetings (LiveKit)", "integration", (
+        FieldSpec("server_url", "LiveKit server URL", help="wss://<project>.livekit.cloud, or your self-hosted wss:// URL"),
+        FieldSpec("api_key", "API key"),
+        FieldSpec("api_secret", "API secret", secret=True),
+    ), env={"server_url": "LIVEKIT_URL", "api_key": "LIVEKIT_API_KEY", "api_secret": "LIVEKIT_API_SECRET"},
+        guidance="Meetings run on a LiveKit WebRTC media server (LiveKit Cloud or self-hosted); the application never "
+                 "relays media itself. The backend owns meetings (id, title, host, schedule, passcode, waiting room, "
+                 "lock, recording consent), authorises each join and mints a short-lived LiveKit access token signed "
+                 "with LIVEKIT_API_SECRET (HS256; claims iss=LIVEKIT_API_KEY, sub=user id, name, exp at most 2 hours, "
+                 "video={room, roomJoin: true, canPublish, canSubscribe, canPublishData, roomAdmin only for hosts}); "
+                 "host actions (mute, remove, end for all) go through the LiveKit RoomService API from the backend. The "
+                 "Flutter app uses the livekit_client package (camera and microphone toggles, front/back camera, "
+                 "speaker view and grid, screen share, in-meeting chat over data messages, raise hand, reconnect on "
+                 "network change) and the web app uses livekit-client for browsers. The secret never leaves the "
+                 "backend. A self-hosted LiveKit needs its own UDP/TCP media ports opened on its server; LiveKit Cloud "
+                 "needs none."),
     Kind("document_extraction", "Photo / document data extraction", "integration", (
         FieldSpec("provider", "Provider", choices=("azure_document_intelligence", "google_vision", "openai",
                                                    "ollama_vision")),
@@ -284,6 +319,40 @@ def run_test(conn: ProjectConnection, allow_private: bool = False) -> dict:
             if cfg["sheet"] not in tabs:
                 raise ConnectionError_(f"Tab '{cfg['sheet']}' not found. Tabs: {', '.join(tabs)}")
             return {"ok": True, "status": "verified", "detail": f"Spreadsheet '{r.json()['properties']['title']}' is writable."}
+        if conn.kind == "google_drive_excel":
+            token = _google_token(json.loads(sec["service_account_json"]), "https://www.googleapis.com/auth/drive")
+            r = httpx.get(f"https://www.googleapis.com/drive/v3/files/{cfg['file_id']}", timeout=20,
+                          params={"fields": "name,mimeType,capabilities/canEdit", "supportsAllDrives": "true"},
+                          headers={"Authorization": f"Bearer {token}"})
+            if r.status_code != 200:
+                raise ConnectionError_(f"File not accessible ({r.status_code}). Share it with the service account.")
+            meta = r.json()
+            if meta.get("mimeType") != XLSX_MIME:
+                raise ConnectionError_(f"'{meta.get('name')}' is not an .xlsx file ({meta.get('mimeType')}). Use the "
+                                       "Google Sheets connection for a Google Sheet.")
+            if not meta.get("capabilities", {}).get("canEdit"):
+                raise ConnectionError_(f"The service account can read '{meta['name']}' but not edit it. Share it as Editor.")
+            return {"ok": True, "status": "verified", "detail": f"Workbook '{meta['name']}' is editable."}
+        if conn.kind == "realtime_video":
+            url = cfg["server_url"].strip()
+            scheme = url.split("://", 1)[0] if "://" in url else ""
+            insecure = scheme in ("ws", "http")
+            if scheme not in ("wss", "https") and not (insecure and allow_private):
+                raise ConnectionError_("The server URL must start with wss:// (or https://).")
+            http_url = ("http://" if insecure else "https://") + url.split("://", 1)[1].rstrip("/")
+            host = http_url.split("/")[2].split(":")[0]
+            check_host(host, allow_private=allow_private)
+            now = int(time.time())
+            token = jwt.encode({"iss": cfg["api_key"], "sub": "asf-connection-test", "nbf": now - 5, "exp": now + 120,
+                                "video": {"roomList": True}}, sec["api_secret"], algorithm="HS256")
+            r = httpx.post(f"{http_url}/twirp/livekit.RoomService/ListRooms", json={}, timeout=20,
+                           headers={"Authorization": f"Bearer {token}"})
+            if r.status_code in (401, 403):
+                raise ConnectionError_("LiveKit rejected the API key or secret.")
+            if r.status_code != 200:
+                raise ConnectionError_(f"LiveKit server answered {r.status_code}. Check the server URL.")
+            return {"ok": True, "status": "verified",
+                    "detail": f"LiveKit accepted the key. {len(r.json().get('rooms', []))} room(s) open now."}
         if conn.kind == "google_play":
             token = _google_token(json.loads(sec["service_account_json"]), "https://www.googleapis.com/auth/androidpublisher")
             pkg = cfg["package_name"]

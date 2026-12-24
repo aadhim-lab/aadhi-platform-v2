@@ -119,7 +119,19 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
                 "API client that reads the backend URL from String.fromEnvironment('API_BASE_URL'), secure token "
                 "storage, offline-friendly error states) and mobile/test/ widget and unit tests. Use image_picker for "
                 "camera capture and compress photos before upload. Do not write the android/ or ios/ folders: the "
-                "platform's build adds them. Never put secrets in the app; it only talks to the backend.",
+                "platform's build adds them; instead declare any extra Android permissions, services, receivers or "
+                "main-activity intent filters in mobile/platform/android_manifest_additions.xml (a <manifest> with "
+                "<uses-permission>, <application> and <main-activity> children) and extra iOS Info.plist keys in "
+                "mobile/platform/ios_info_plist.json; INTERNET and the permissions of common packages (camera, "
+                "microphone, notifications, location) are added automatically. Follow Google Play policy: never "
+                "request READ_SMS, RECEIVE_SMS, READ_CALL_LOG or QUERY_ALL_PACKAGES (Play only allows them for default "
+                "SMS, phone or assistant apps and the build removes them); to work with the user's messages, accept "
+                "text shared from other apps through an ACTION_SEND text/plain intent filter and, only if the "
+                "requirement needs it, a NotificationListenerService the user switches on themselves after a "
+                "prominent in-app disclosure, processing message text for the stated purpose only. Schedule reminders "
+                "with flutter_local_notifications using inexact alarms unless exact timing is essential, and ask for "
+                "POST_NOTIFICATIONS at the moment it is needed. Never put secrets in the app; it only talks to the "
+                "backend.",
                 "Flutter mobile app source code",
                 deps=[k for k in ("T-UX", "T-API") if k in {s.key for s in specs}])
             build_keys.append("T-MOB")

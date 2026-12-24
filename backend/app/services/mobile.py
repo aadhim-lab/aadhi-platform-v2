@@ -37,6 +37,8 @@ from .github import GitHub, GitHubError
 
 WORKFLOW_PATH = ".github/workflows/asf-mobile.yml"
 WORKFLOW = (Path(__file__).with_name("mobile_workflow.yml")).read_text()
+SETUP_PATH = ".github/asf/platform_setup.py"  # run by the workflow: permissions, manifest and Info.plist additions
+SETUP = (Path(__file__).with_name("mobile_platform_setup.py")).read_text()
 ARTIFACT_KINDS = {"android-apk": ("apk", "application/vnd.android.package-archive"),
                   "android-aab": ("aab", "application/octet-stream"),
                   "ios-simulator": ("zip", "application/zip"),
@@ -65,7 +67,9 @@ def has_mobile_app(paths) -> bool:
 
 def workflow_files(files: dict[str, str]) -> dict[str, str]:
     """Files to add to a publication so the customer's repository can build the mobile app."""
-    return {WORKFLOW_PATH: WORKFLOW} if has_mobile_app(files) and WORKFLOW_PATH not in files else {}
+    if not has_mobile_app(files):
+        return {}
+    return {p: c for p, c in ((WORKFLOW_PATH, WORKFLOW), (SETUP_PATH, SETUP)) if p not in files}
 
 
 def app_id_for(project: Project, conns: dict[str, ProjectConnection]) -> str:

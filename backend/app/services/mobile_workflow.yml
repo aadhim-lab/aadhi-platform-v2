@@ -59,9 +59,7 @@ jobs:
               [ -f "$f" ] && sed -E -i "s/applicationId( = |\s+)\"[^\"]+\"/applicationId\1\"$APP_ID\"/" "$f"
             done
           fi
-          if grep -qE '^\s+(image_picker|camera):' pubspec.yaml && ! grep -q 'android.permission.CAMERA' android/app/src/main/AndroidManifest.xml; then
-            sed -i 's#<application#<uses-permission android:name="android.permission.CAMERA"/>\n    <application#' android/app/src/main/AndroidManifest.xml
-          fi
+          ASF_ALLOW_RESTRICTED_PERMISSIONS="${{ vars.ASF_ALLOW_RESTRICTED_PERMISSIONS }}" python3 "$GITHUB_WORKSPACE/.github/asf/platform_setup.py" android .
       - name: Get packages, analyse and test
         working-directory: ${{ steps.app.outputs.dir }}
         run: |
@@ -147,11 +145,7 @@ jobs:
           open(p, "w").write(s)
           PY
           fi
-          PL=ios/Runner/Info.plist
-          if grep -qE '^\s+(image_picker|camera):' pubspec.yaml; then
-            /usr/libexec/PlistBuddy -c "Add :NSCameraUsageDescription string 'Take a photo to capture data'" $PL 2>/dev/null || true
-            /usr/libexec/PlistBuddy -c "Add :NSPhotoLibraryUsageDescription string 'Choose a photo to capture data'" $PL 2>/dev/null || true
-          fi
+          python3 "$GITHUB_WORKSPACE/.github/asf/platform_setup.py" ios .
           flutter pub get
       - name: Build for the iPhone simulator (no Apple account needed)
         if: startsWith(github.ref_name, 'asf-build-')

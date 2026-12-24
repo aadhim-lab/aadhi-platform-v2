@@ -84,6 +84,23 @@ upload key**. The platform creates an RSA 4096 PKCS12 key that is valid for 30 y
 password, and the download is audited. Keep the backup safe; with Play App Signing, a lost upload key can be reset
 through Google support.
 
+### Permissions and platform settings
+
+The publication also adds `.github/asf/platform_setup.py`, which the workflow runs after `flutter create`:
+
+- **Android:** it adds `INTERNET`, which Flutter's template only puts in debug builds, so release APKs can reach the
+  backend. It also adds the permissions the app's packages need: camera (`image_picker`, `camera`), camera,
+  microphone and Bluetooth audio (`livekit_client`, `flutter_webrtc`), notifications and reboot (`flutter_local_notifications`),
+  and location (`geolocator`). Anything else goes in `mobile/platform/android_manifest_additions.xml`, a `<manifest>`
+  with `<uses-permission>`, `<application>` children (services, receivers) and `<main-activity>` intent filters.
+- **Google Play policy:** `READ_SMS`, `RECEIVE_SMS`, `READ_CALL_LOG`, `QUERY_ALL_PACKAGES` and similar permissions
+  are allowed only for default SMS, phone or assistant apps
+  ([Play policy](https://support.google.com/googleplay/android-developer/answer/10208820)). The build removes them
+  with a warning unless the repository variable `ASF_ALLOW_RESTRICTED_PERMISSIONS` is `true`. Apps that work with
+  messages accept text shared from other apps, or use a notification listener that the user switches on after an
+  in-app disclosure.
+- **iOS:** it adds the usage descriptions those packages need and any keys in `mobile/platform/ios_info_plist.json`.
+
 ## Customer systems (Connections tab)
 
 | Type | What the platform checks | Variables in the generated app |
@@ -91,6 +108,8 @@ through Google support.
 | External database (PostgreSQL, MySQL, MariaDB, SQL Server, Oracle, MongoDB) | PostgreSQL: a real sign-in. Others: the port is reachable. | `EXTERNAL_DB_ENGINE/HOST/PORT/NAME/USER/PASSWORD/SSL` |
 | Microsoft 365 OneDrive / SharePoint Excel | Graph sign-in (client credentials), workbook and table found, column names read | `MS_TENANT_ID`, `MS_CLIENT_ID`, `MS_CLIENT_SECRET`, `MS_DRIVE_USER`, `MS_EXCEL_FILE_PATH`, `MS_EXCEL_TABLE` |
 | Google Sheets | Service account sign-in, spreadsheet and tab found | `GOOGLE_SHEETS_ID`, `GOOGLE_SHEETS_TAB`, `GOOGLE_SERVICE_ACCOUNT_JSON` |
+| Google Drive Excel workbook (.xlsx) | Service account sign-in, the file is an .xlsx and the account can edit it | `GDRIVE_XLSX_FILE_ID`, `GDRIVE_XLSX_SHEET`, `GOOGLE_SERVICE_ACCOUNT_JSON` |
+| Video and audio meetings (LiveKit Cloud or self-hosted) | A signed room-list call is accepted | `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET` |
 | Photo / document data extraction (Azure Document Intelligence, Google Vision, OpenAI vision, self-hosted Ollama vision) | The endpoint is reachable | `EXTRACTION_PROVIDER`, `EXTRACTION_ENDPOINT`, `EXTRACTION_MODEL`, `EXTRACTION_API_KEY` |
 | Google Play Console | A Play edit can be opened for the package, then it is discarded | — (build secrets) |
 | App Store Connect | API key accepted and an app exists for the bundle ID; signing assets present | — (build secrets) |
