@@ -34,6 +34,10 @@ jobs:
         with: { distribution: temurin, java-version: "17" }
       - uses: subosito/flutter-action@v2
         with: { channel: stable, cache: true }
+      - name: Skip Android lint-vital (it crashes on some plugin sources; flutter analyze runs instead)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          echo 'allprojects { tasks.matching { it.name.startsWith("lintVital") }.configureEach { enabled = false } }' > ~/.gradle/init.d/asf-no-lint-vital.gradle
       - name: Locate the Flutter app
         id: app
         run: |

@@ -55,6 +55,10 @@ class Settings(BaseSettings):
     # Local open-weight models served by Ollama. When local_model_url is set, every agent call tries the
     # local model for its role first and falls back to the tenant's key, then the platform key.
     local_model_url: str = ""  # e.g. http://ollama:11434
+    # Optional server per role, so models can run on different machines; each falls back to local_model_url.
+    local_model_url_code: str = ""
+    local_model_url_review: str = ""
+    local_model_url_general: str = ""
     local_model_code: str = "qwen3-coder:30b"  # develop, fix, QA tests
     local_model_review: str = "devstral-small-2:24b"  # independent review / security (different model family)
     local_model_general: str = "qwen3:14b"  # requirement analysis, architecture, documentation
@@ -76,16 +80,36 @@ class Settings(BaseSettings):
     deepseek_base_url: str = "https://api.deepseek.com/v1"
 
     # Execution limits
+    worker_roles: str = "tasks,jobs"  # a worker can run agent tasks, background jobs, or both
     task_lease_seconds: int = 1800
     max_task_attempts: int = 3
     max_correction_cycles: int = 2
     sandbox_timeout_seconds: int = 120
     artifact_dir: str = "/data/artifacts"
+    # Storage for workspaces and artifacts: "local" (the volume above, shared by api and worker) or "s3" (any
+    # S3-compatible object store, so api and worker can run on different servers).
+    storage_backend: str = "local"
+    s3_bucket: str = ""
+    s3_prefix: str = ""
+    s3_endpoint_url: str = ""  # empty for AWS; e.g. https://<account>.r2.cloudflarestorage.com or http://minio:9000
+    s3_region: str = ""
+    s3_access_key_id: str = ""
+    s3_secret_access_key: str = ""
+    s3_server_side_encryption: bool = True
     max_upload_mb: int = 25
 
     # Rate limits (requests per minute per IP)
     rate_limit_auth: int = 20
     rate_limit_api: int = 600
+
+    def local_url(self, role: str) -> str:
+        """The Ollama server for a model role: its own URL if set, else the shared one."""
+        return {"code": self.local_model_url_code, "review": self.local_model_url_review,
+                "general": self.local_model_url_general}.get(role, "") or self.local_model_url
+
+    @property
+    def local_models_enabled(self) -> bool:
+        return any(self.local_url(r) for r in ("code", "review", "general"))
 
     @property
     def smtp_configured(self) -> bool:

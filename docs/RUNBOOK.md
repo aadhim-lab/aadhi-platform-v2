@@ -8,6 +8,20 @@
 - Other projects on the host are untouched; ASF uses its own network and volumes.
 - DNS: `A @ → 72.61.64.66`, `CNAME www → intelliaadhi.io`.
 
+## Moving a service to another server
+
+Moves can be done without downtime:
+
+1. **Files first.** Create a bucket and set `ASF_STORAGE_BACKEND=s3` with the `ASF_S3_*` settings. Run
+   `docker compose run --rm api python -m app.storage_migrate --verify` while the old setting is still live. Then redeploy:
+   the api, worker and jobs read from the bucket from then on. Local files are kept, so switching back is safe.
+2. **Workers.** Start `worker` or `jobs` containers on the new server, with the same environment, a reachable
+   `ASF_DATABASE_URL` and `ASF_REDIS_URL` over a private network or VPN, and no published ports. When they show up in
+   the logs (`worker.started`), stop the old ones. Running tasks are recovered through their leases.
+3. **Models.** Point `ASF_LOCAL_MODEL_URL` (or `ASF_LOCAL_MODEL_URL_CODE/REVIEW/GENERAL`) at the new Ollama server's
+   private address. **Integrations → AI models** shows whether each one is reachable.
+4. **api / web.** Run them behind any TLS proxy that sends `/api` to `api:8000` and everything else to `web:3000`.
+
 ## Configuration
 
 All secrets are passed as environment variables to the Docker Manager project (see `.env.example`). Nothing secret is stored in the repository. Rotating `ASF_SECRET_KEY` signs everyone out. **Never rotate `ASF_ENCRYPTION_KEY` without re-encrypting stored credentials**: integrations would have to be re-entered.

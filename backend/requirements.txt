@@ -16,3 +16,4 @@ python-multipart==0.0.37
 anthropic==2.23.0
 pypdf==6.4.0
 PyNaCl==1.6.2
+boto3==1.45.8

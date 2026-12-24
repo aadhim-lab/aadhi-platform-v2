@@ -4,7 +4,7 @@ from __future__ import annotations
 import base64
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import Response
 from jwt import PyJWTError
 from pydantic import BaseModel, EmailStr, Field
 from sqlalchemy import select
@@ -280,5 +280,5 @@ def public_download(token: str, db: Session = Depends(get_db)):
     a = db.get(Artifact, artifact_id)
     if not a or a.kind != "mobile_build" or not storage.artifact_path_ok(a):
         raise HTTPException(404, "This download link is invalid or has expired")
-    return FileResponse(a.path, media_type=a.mime, filename=a.name, headers={"Cache-Control": "private, no-store"})
+    return storage.artifact_response(a, cache="private, no-store")
 

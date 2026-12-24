@@ -3,7 +3,6 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -213,17 +212,13 @@ def download(project_id: str, artifact_id: str, p: Principal = Depends(require("
     a = db.get(Artifact, artifact_id)
     if not a or a.project_id != project_id or not storage.artifact_path_ok(a):
         raise HTTPException(404, "Artifact not found")
-    inline = a.mime.startswith("image/")
-    return FileResponse(a.path, media_type=a.mime, filename=a.name,
-                        content_disposition_type="inline" if inline else "attachment",
-                        headers={"Cache-Control": "private, max-age=300"})
+    return storage.artifact_response(a, inline=a.mime.startswith("image/"))
 
 
 @router.get("/workspace")
 def workspace_tree(project_id: str, p: Principal = Depends(require("projects.view")), db: Session = Depends(get_db)):
     proj = get_project_for(db, p, project_id)
-    ws = storage.workspace(proj.tenant_id, proj.id)
-    return [{"path": f.relative_to(ws).as_posix(), "size": f.stat().st_size} for f in sorted(ws.rglob("*")) if f.is_file()]
+    return [{"path": rel, "size": size} for rel, size in storage.workspace_files(proj.tenant_id, proj.id)]
 
 
 @router.get("/workspace/file")
@@ -233,10 +228,10 @@ def workspace_file(project_id: str, path: str, p: Principal = Depends(require("p
         rel = storage.safe_rel_path(path)
     except ValueError as e:
         raise HTTPException(400, str(e)) from e
-    f = storage.workspace(proj.tenant_id, proj.id) / rel
-    if not f.is_file():
+    data = storage.read_workspace_file(proj.tenant_id, proj.id, rel)
+    if data is None:
         raise HTTPException(404, "File not found")
-    return {"path": rel, "content": f.read_text(encoding="utf-8", errors="replace")[:500_000]}
+    return {"path": rel, "content": data.decode("utf-8", errors="replace")[:500_000]}
 
 
 @router.get("/package")

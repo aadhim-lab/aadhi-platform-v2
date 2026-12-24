@@ -92,12 +92,13 @@ ROLES = ("code", "review", "general")
 
 def local_provider(role: str) -> ProviderConfig | None:
     s = get_settings()
-    if not s.local_model_url:
+    url = s.local_url(role if role in ROLES else "general")
+    if not url:
         return None
     model = {"code": s.local_model_code, "review": s.local_model_review}.get(role, s.local_model_general)
     if not model:
         return None
-    return ProviderConfig("ollama", model, "", s.local_model_url, "local")
+    return ProviderConfig("ollama", model, "", url, "local")
 
 
 def platform_fallbacks() -> list[ProviderConfig]:
@@ -305,15 +306,17 @@ def local_status() -> dict:
     """Which local models are configured and installed (best effort, never raises)."""
     s = get_settings()
     roles = {"code": s.local_model_code, "review": s.local_model_review, "general": s.local_model_general}
-    if not s.local_model_url:
+    if not s.local_models_enabled:
         return {"enabled": False, "roles": roles, "installed": []}
-    try:
-        r = httpx.get(f"{s.local_model_url.rstrip('/')}/api/tags", timeout=5)
-        installed = sorted(m.get("name", "") for m in r.json().get("models", []))
-        reachable = True
-    except Exception:  # noqa: BLE001
-        installed, reachable = [], False
-    return {"enabled": True, "reachable": reachable, "roles": roles, "installed": installed}
+    installed: set[str] = set()
+    reachable = True
+    for url in sorted({s.local_url(r) for r in ROLES} - {""}):  # one server per role is allowed
+        try:
+            r = httpx.get(f"{url.rstrip('/')}/api/tags", timeout=5)
+            installed |= {m.get("name", "") for m in r.json().get("models", [])}
+        except Exception:  # noqa: BLE001
+            reachable = False
+    return {"enabled": True, "reachable": reachable, "roles": roles, "installed": sorted(installed)}
 
 
 _FENCE = re.compile(r"```(?:json)?\s*(\{.*\})\s*```", re.S)

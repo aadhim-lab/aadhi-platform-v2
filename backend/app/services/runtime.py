@@ -83,7 +83,7 @@ def build_context(db: Session, project: Project, task: Task, include_files: bool
     if include_files:
         used = 0
         s = get_settings()
-        if s.local_model_url:
+        if s.local_models_enabled:
             file_budget = min(file_budget, s.local_file_budget_chars)
         files = storage.read_workspace(project.tenant_id, project.id)
         flagged = {str(d.get("file") or "").lstrip("./") for d in task.input_context.get("defects", [])} - {""}
@@ -273,7 +273,7 @@ def _split_large_correction(db: Session, project: Project, task: Task) -> None:
     that the same gate waits for, so each fix fits the local model's output budget."""
     s = get_settings()
     defects = task.input_context.get("defects") or []
-    batch = s.local_fix_batch if s.local_model_url else 0
+    batch = s.local_fix_batch if s.local_models_enabled else 0
     if not (task.correction_of and batch and len(defects) > batch):
         return
     created = []
@@ -330,7 +330,7 @@ def _correction(db: Session, project: Project, gate_task: Task, defects: list[di
     cap_agent = capability_to_agent_key()
     agents = {a.key: a.id for a in db.scalars(select(Agent))}
     # Local models have a small output budget, so a long list of findings is split into several small fixes.
-    batch = get_settings().local_fix_batch if get_settings().local_model_url else 0
+    batch = get_settings().local_fix_batch if get_settings().local_models_enabled else 0
     batches = [(cap, items[i:i + batch] if batch else items) for cap, items in by_cap.items()
                for i in range(0, len(items), batch or max(len(items), 1))]
     new_ids = []

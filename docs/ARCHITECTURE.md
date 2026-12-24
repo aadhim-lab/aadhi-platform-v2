@@ -1,12 +1,16 @@
 # Architecture
 
-ASF is a **modular monolith** with separately deployed runtime services. Module boundaries follow the PRD domains, so modules can be split into services later without changing the data model.
+ASF runs as independently deployable, stateless services around a shared PostgreSQL system of record. Each service is
+configured only through environment variables and can be scaled or moved to another server on its own (see
+"Portability" below). Inside the api, module boundaries follow the PRD domains.
 
 ```
 Browser ──TLS──> Traefik ──/api──> api (FastAPI, 2 workers) ──> PostgreSQL 16
                         └──/────> web (Next.js)                  ▲
                                                                  │ leases, checkpoints, jobs
-                                  worker (agent runtime, Playwright) ──> model providers, GitHub
+                                  worker (agent tasks) ──────────> model providers (Ollama per role, cloud APIs)
+                                  jobs (publish, screenshots, mobile builds) ──> GitHub, Playwright
+                                  storage: shared volume, or S3-compatible object store
                                   redis (wake signals, rate limits)
                                   backup (nightly pg_dump, retention)
 ```
@@ -16,7 +20,9 @@ Browser ──TLS──> Traefik ──/api──> api (FastAPI, 2 workers) ─�
 | Service | Responsibility | State |
 |---|---|---|
 | `api` | Auth, RBAC, projects, requirements, planning, approvals, integrations, admin, audit; runs migrations and seed on start | Stateless |
-| `worker` | Claims ready tasks with leases, runs agents through the model gateway, scanners, gates, background jobs (screenshots, publishing, health checks) | Stateless |
+| `worker` (`ASF_WORKER_ROLES=tasks`) | Claims ready tasks with leases, runs agents through the model gateway, scanners and gates | Stateless |
+| `jobs` (`ASF_WORKER_ROLES=jobs`) | Background jobs: GitHub publishing, screenshots, mobile builds and watching their runs, deployment health checks | Stateless |
+| `ollama` | Local open-weight models; one shared server or one per role (`ASF_LOCAL_MODEL_URL_CODE/REVIEW/GENERAL`) | `ollama` volume |
 | `web` | Next.js UI; proxies `/api/*` to `api` | Stateless |
 | `postgres` | System of record (≈48 tenant-scoped tables) | `pgdata` volume |
 | `redis` | Wake-up signals and rate-limit counters (loss is harmless) | `redisdata` volume |
@@ -34,6 +40,21 @@ Browser ──TLS──> Traefik ──/api──> api (FastAPI, 2 workers) ─�
 - `services/github.py` – GitHub REST adapter; writes only to `asf/*` branches and opens PRs (Mode A, PR-first).
 - `services/model_gateway.py` – provider-neutral gateway, tenant BYOK precedence, cost accounting.
 - `services/jobs.py` – durable background jobs table.
+
+## Portability (lift and shift)
+
+Every service reads its configuration from the environment, and the only shared state is PostgreSQL, Redis and file storage:
+
+| Shared dependency | How to move it |
+|---|---|
+| PostgreSQL | `ASF_DATABASE_URL` points to any PostgreSQL 16 server (managed or self-hosted). Restore from the nightly `pg_dump`. |
+| Redis | `ASF_REDIS_URL`. It holds only wake-up signals and rate-limit counters, so a fresh Redis is fine. |
+| Files (workspaces, artifacts, mobile builds) | `ASF_STORAGE_BACKEND=local` needs the api, worker and jobs to share a volume. `ASF_STORAGE_BACKEND=s3` with `ASF_S3_*` uses any S3-compatible store (AWS S3, Cloudflare R2, MinIO, Wasabi, Backblaze), so each service can run anywhere. `python -m app.storage_migrate --verify` copies the local volume into the bucket. |
+| Models | `ASF_LOCAL_MODEL_URL`, or one server per role, each falling back to it. |
+
+Any number of `worker` and `jobs` replicas can run on any servers: work is claimed with row leases, so two replicas never
+run the same task. The same images run under Docker Compose, Docker Swarm or Kubernetes, because nothing in them is
+host-specific.
 
 ## Durability
 

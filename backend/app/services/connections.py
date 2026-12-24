@@ -335,7 +335,8 @@ def run_test(conn: ProjectConnection, allow_private: bool = False) -> dict:
                     "detail": "Endpoint reachable. Extraction is verified by the generated app's tests." if ep
                     else "Saved. Extraction is verified by the generated app's tests."}
     except UnsafeTarget as e:
-        return {"ok": False, "status": "failed", "detail": f"Blocked: {e}"}
+        msg = str(e)
+        return {"ok": False, "status": "failed", "detail": msg if "could not be found" in msg else f"Blocked: {msg}"}
     except ConnectionError_ as e:
         return {"ok": False, "status": "failed", "detail": str(e)}
     except (OSError, httpx.HTTPError) as e:

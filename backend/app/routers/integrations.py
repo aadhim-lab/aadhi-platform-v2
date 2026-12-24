@@ -140,7 +140,7 @@ def models(p: Principal = Depends(require("projects.view")), db: Session = Depen
         "tenant": [to_dict(m, extra={"api_key": mask(decrypt_secret(m.api_key_enc)) if m.api_key_enc else ""}) for m in rows],
         "platform_default": {"provider": s.model_provider, "model": s.model_name or DEFAULT_MODELS.get(s.model_provider, "")}
         if platform_ok else None,
-        "byok_required": bool(tenant and tenant.plan == "trial") and not s.local_model_url,
+        "byok_required": bool(tenant and tenant.plan == "trial") and not s.local_models_enabled,
         "local": local_status(),
     }
 

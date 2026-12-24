@@ -16,6 +16,14 @@ x-asf-env: &asf-env
   ASF_MODEL_NAME: ${ASF_MODEL_NAME:-}
   ASF_MODEL_API_KEY: ${ASF_MODEL_API_KEY:-}
   ASF_ARTIFACT_DIR: /data/artifacts
+  # local = shared "artifacts" volume; s3 = S3-compatible object storage, so services can run on separate servers
+  ASF_STORAGE_BACKEND: ${ASF_STORAGE_BACKEND:-local}
+  ASF_S3_BUCKET: ${ASF_S3_BUCKET:-}
+  ASF_S3_PREFIX: ${ASF_S3_PREFIX:-}
+  ASF_S3_ENDPOINT_URL: ${ASF_S3_ENDPOINT_URL:-}
+  ASF_S3_REGION: ${ASF_S3_REGION:-}
+  ASF_S3_ACCESS_KEY_ID: ${ASF_S3_ACCESS_KEY_ID:-}
+  ASF_S3_SECRET_ACCESS_KEY: ${ASF_S3_SECRET_ACCESS_KEY:-}
   ASF_SIGNUP_EMAIL_VERIFICATION: ${ASF_SIGNUP_EMAIL_VERIFICATION:-auto}
   ASF_SIGNUP_PER_IP_PER_DAY: ${ASF_SIGNUP_PER_IP_PER_DAY:-5}
   ASF_TRIAL_MAX_PROJECTS: ${ASF_TRIAL_MAX_PROJECTS:-3}
@@ -26,6 +34,10 @@ x-asf-env: &asf-env
   ASF_SMTP_PASSWORD: ${ASF_SMTP_PASSWORD:-}
   ASF_SMTP_FROM: ${ASF_SMTP_FROM:-}
   ASF_LOCAL_MODEL_URL: ${ASF_LOCAL_MODEL_URL:-http://ollama:11434}
+  # optional: a separate Ollama server per model role (each falls back to ASF_LOCAL_MODEL_URL)
+  ASF_LOCAL_MODEL_URL_CODE: ${ASF_LOCAL_MODEL_URL_CODE:-}
+  ASF_LOCAL_MODEL_URL_REVIEW: ${ASF_LOCAL_MODEL_URL_REVIEW:-}
+  ASF_LOCAL_MODEL_URL_GENERAL: ${ASF_LOCAL_MODEL_URL_GENERAL:-}
   ASF_LOCAL_MODEL_CODE: ${ASF_LOCAL_MODEL_CODE:-qwen3-coder:30b}
   ASF_LOCAL_MODEL_REVIEW: ${ASF_LOCAL_MODEL_REVIEW:-devstral-small-2:24b}
   ASF_LOCAL_MODEL_GENERAL: ${ASF_LOCAL_MODEL_GENERAL:-qwen3:14b}
@@ -90,10 +102,26 @@ services:
       - traefik.http.routers.asf-api.tls.certresolver=letsencrypt
       - traefik.http.services.asf-api.loadbalancer.server.port=8000
 
+  # Agent tasks (model calls, code generation, review, QA). Scale with --scale worker=N or run on other servers.
   worker:
     image: ghcr.io/aadhim-lab/aadhi-platform-v2/worker:${ASF_IMAGE_TAG:-feat-asf-platform}
     restart: unless-stopped
-    environment: *asf-env
+    environment:
+      <<: *asf-env
+      ASF_WORKER_ROLES: tasks
+    volumes: [artifacts:/data/artifacts]
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+
+  # Background jobs (GitHub publishing, screenshots, mobile builds, health checks), independent of agent load.
+  jobs:
+    image: ghcr.io/aadhim-lab/aadhi-platform-v2/worker:${ASF_IMAGE_TAG:-feat-asf-platform}
+    restart: unless-stopped
+    environment:
+      <<: *asf-env
+      ASF_WORKER_ROLES: jobs
     volumes: [artifacts:/data/artifacts]
     shm_size: "512m"
     depends_on:

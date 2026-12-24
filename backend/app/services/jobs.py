@@ -1,6 +1,7 @@
 """Background jobs: browser evidence capture, GitHub publication and deployment health checks."""
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
 import time
@@ -47,9 +48,17 @@ def capture(db: Session, job: BackgroundJob) -> dict:
 
     project = db.get(Project, job.project_id)
     p = job.payload
+    with contextlib.ExitStack() as stack:
+        return _capture(db, job, project, p, stack, sync_playwright)
+
+
+def _capture(db: Session, job: BackgroundJob, project: Project, p: dict, stack: contextlib.ExitStack,
+             sync_playwright) -> dict:
+    allow_private = False
     if p.get("workspace_file"):
         rel = storage.safe_rel_path(p["workspace_file"])
-        target = (storage.workspace(project.tenant_id, project.id) / rel).resolve()
+        local = stack.enter_context(storage.materialized_workspace(project.tenant_id, project.id))
+        target = (local / rel).resolve()
         url, route, env = target.as_uri(), rel, "design-wireframe"
     else:
         url = p["url"]

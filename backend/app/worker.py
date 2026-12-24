@@ -40,11 +40,19 @@ def _job_heartbeat(job_id: str, done: threading.Event) -> None:
             db.commit()
 
 
-def run_once() -> bool:
+def roles() -> set[str]:
+    """What this worker runs: agent "tasks", background "jobs" (publish, screenshots, mobile builds), or both.
+    Separate services can run each role on their own servers and scale independently."""
+    r = {x.strip() for x in get_settings().worker_roles.split(",") if x.strip()}
+    return (r & {"tasks", "jobs"}) or {"tasks", "jobs"}
+
+
+def run_once(only: set[str] | None = None) -> bool:
     """Process at most one task and one job. Returns True if anything ran."""
     did = False
+    only = only or {"tasks", "jobs"}
     with SessionLocal() as db:
-        task = orchestrator.claim_next(db)
+        task = orchestrator.claim_next(db) if "tasks" in only else None
         if task:
             did = True
             log.info("task.start", extra={"task": task.key, "project": task.project_id})
@@ -57,7 +65,7 @@ def run_once() -> bool:
                 done.set()
             log.info("task.end", extra={"task": task.key})
     with SessionLocal() as db:
-        job = orchestrator.claim_job(db)
+        job = orchestrator.claim_job(db) if "jobs" in only else None
         if job:
             did = True
             log.info("job.start", extra={"job": job.kind, "id": job.id})
@@ -90,10 +98,12 @@ def check_models() -> None:
 
 def main() -> None:
     configure_logging()
-    threading.Thread(target=check_models, daemon=True).start()
+    if "tasks" in roles():
+        threading.Thread(target=check_models, daemon=True).start()
     signal.signal(signal.SIGTERM, lambda *_: _stop.set())
     signal.signal(signal.SIGINT, lambda *_: _stop.set())
-    log.info("worker.started", extra={"worker": orchestrator.WORKER_ID})
+    mine = roles()
+    log.info("worker.started", extra={"worker": orchestrator.WORKER_ID, "roles": sorted(mine)})
     r = None
     try:
         import redis
@@ -103,11 +113,11 @@ def main() -> None:
         r = None
     while not _stop.is_set():
         try:
-            if run_once():
+            if run_once(mine):
                 continue
             if r is not None:
                 try:
-                    r.blpop(["asf:wake:tasks", "asf:wake:jobs"], timeout=5)
+                    r.blpop([f"asf:wake:{x}" for x in sorted(mine)], timeout=5)
                     continue
                 except Exception:  # noqa: BLE001
                     pass
