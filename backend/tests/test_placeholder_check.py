@@ -45,3 +45,31 @@ def test_review_sends_simulated_code_back_even_when_the_model_approves(client, m
         out = runtime.h_review(db, db.get(Project, pid), db.get(Task, tid))
     assert out["verdict"] == "changes_requested"
     assert [f["file"] for f in out["findings"]] == ["mobile/lib/screens/meeting_room_screen.dart"]
+
+
+def test_findings_go_to_the_specialist_who_wrote_the_file(client):
+    from sqlalchemy import select
+
+    register(client, "Owner Org", "fix-owner@example.com")
+    pid = client.post("/api/v1/projects", json={"name": "Owner", "requirement": "Video meeting app"}).json()["id"]
+    with SessionLocal() as db:
+        p = db.get(Project, pid)
+        mk = lambda key, cap, files: Task(tenant_id=p.tenant_id, project_id=pid, key=key, title=key, kind="develop",  # noqa: E731
+                                          capability=cap, objective="x", expected_output="x", input_context={},
+                                          status="done", output={"files": files})
+        db.add_all([mk("T-API", "backend_development", ["src/app.js"]),
+                    mk("T-MOB", "mobile_development", ["mobile/lib/screens/meeting_room_screen.dart"]),
+                    mk("T-WEB", "frontend_development", ["web/admin/src/App.js"])])
+        gate = Task(tenant_id=p.tenant_id, project_id=pid, key="T-REVIEW", title="Review", kind="review",
+                    capability="code_review", objective="x", expected_output="x", input_context={}, status="running")
+        db.add(gate)
+        db.commit()
+        defects = [{"severity": "high", "file": "mobile/lib/screens/meeting_room_screen.dart", "message": "simulated"},
+                   {"severity": "high", "file": "web/admin/src/Other.js", "message": "x"},
+                   {"severity": "high", "file": "src/app.js", "message": "y"}]
+        assert runtime._correction(db, db.get(Project, pid), gate, defects, "review")
+        db.commit()
+        fixes = db.scalars(select(Task).where(Task.correction_of == gate.id)).all()
+    caps = {f.input_context["defects"][0]["file"]: f.capability for f in fixes}
+    assert caps == {"mobile/lib/screens/meeting_room_screen.dart": "mobile_development",
+                    "web/admin/src/Other.js": "frontend_development", "src/app.js": "backend_development"}

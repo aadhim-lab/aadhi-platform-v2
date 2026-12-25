@@ -451,15 +451,35 @@ def h_develop(db: Session, project: Project, task: Task) -> dict:
             "notes": out.get("notes", [])}
 
 
+PATH_CAPABILITY = (("mobile/", "mobile_development"), ("web/", "frontend_development"),
+                   ("frontend/", "frontend_development"), ("db/", "database_development"),
+                   ("migrations/", "database_development"), ("k8s/", "devops"), ("docker", "devops"), ("ci/", "devops"),
+                   (".github/", "devops"), ("src/integrations/", "third_party_integration"))
+
+
+def _capability_for_path(path: str, available: set[str]) -> str | None:
+    p = path.lstrip("./").lower()
+    for prefix, cap in PATH_CAPABILITY:
+        if (p.startswith(prefix) or f"/{prefix}" in p) and cap in available:
+            return cap
+    return None
+
+
 def _correction(db: Session, project: Project, gate_task: Task, defects: list[dict], source: str) -> bool:
     """Create corrective tasks and re-queue the gate task. Returns False when the cycle limit is reached."""
     cycles = int(gate_task.input_context.get("cycles", 0))
     if cycles >= get_settings().max_correction_cycles:
         return False
     by_cap: dict[str, list[dict]] = {}
-    develop_caps = {t.capability for t in db.scalars(select(Task).where(Task.project_id == project.id, Task.kind == "develop"))}
+    develop = list(db.scalars(select(Task).where(Task.project_id == project.id, Task.kind == "develop",
+                                                 Task.correction_of.is_(None))))
+    develop_caps = {t.capability for t in develop}
+    owner = {f: t.capability for t in develop for f in (t.output or {}).get("files", [])}
     for d in defects:
         cap = d.get("capability") if d.get("capability") in develop_caps else None
+        # otherwise the specialist whose step wrote the flagged file fixes it (a mobile file goes to the mobile agent)
+        cap = cap or owner.get(str(d.get("file") or "").lstrip("./")) or _capability_for_path(str(d.get("file") or ""),
+                                                                                             develop_caps)
         by_cap.setdefault(cap or "backend_development", []).append(d)
     from .catalog import capability_to_agent_key
 
