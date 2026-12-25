@@ -83,6 +83,7 @@ class Settings(BaseSettings):
     local_staged_max_files: int = 18
     local_staged_file_budget_chars: int = 15000  # workspace text per staged call, leaving room for the answer
     local_staged_written_budget_chars: int = 6000  # this step's own earlier files shown in each later call
+    local_staged_max_rewrite_chars: int = 9000  # existing files larger than this are not rewritten whole by a local model
     local_model_attempts: int = 2  # local tries (second one asks the model to repair its output) before any fallback
 
     # Extra platform fallbacks, tried in this order after the primary platform provider (never for trial orgs)

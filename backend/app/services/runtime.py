@@ -374,21 +374,45 @@ def _develop_staged(db: Session, project: Project, task: Task, policy: str) -> d
     plan_text = "\n".join(f"- {p['path']}: {p['purpose']}" for p in state["plan"])
     notes: list = []
     k = max(1, s.local_staged_files_per_call)
-    while remaining := [p for p in planned if p not in state["done"]]:
-        batch = remaining[:k]
+    lean = None  # a smaller shared context, built only if one file on its own does not fit
+    while remaining := [p for p in planned if p not in state["done"] and p not in state.get("skipped", [])]:
         own = storage.read_workspace(project.tenant_id, project.id)
+        too_big = [p for p in remaining[:k] if p not in state["done"] and len(own.get(p, "")) > s.local_staged_max_rewrite_chars]
+        if too_big:
+            # rewriting a large existing file whole does not fit a local model's answer; keep it as it is
+            state = {**state, "skipped": state.get("skipped", []) + too_big}
+            task.input_context = {**task.input_context, "staged": state}
+            db.commit()
+            log(db, task, f"Left unchanged (too large for the local model to rewrite safely): {', '.join(too_big)}", "warning")
+            continue
+        batch = remaining[:k]
         try:
             out = call_agent(db, project, task, _staged_prompt(base, head, plan_text, state["done"], batch, own, s),
                              max_tokens=16000)
         except RuntimeError as e:
-            if "ran out of output tokens" not in str(e) or len(batch) == 1:
+            if "ran out of output tokens" not in str(e):
                 raise
-            # the answer did not fit: write the first of these files on its own and carry on
-            log(db, task, f"Answer for {len(batch)} files was too long; writing the rest of this step one file at a "
-                f"time", "warning")
-            batch, k = batch[:1], 1
-            out = call_agent(db, project, task, _staged_prompt(base, head, plan_text, state["done"], batch, own, s),
-                             max_tokens=16000)
+            if len(batch) > 1:
+                # the answer did not fit: write the first of these files on its own and carry on
+                log(db, task, f"Answer for {len(batch)} files was too long; writing the rest of this step one file at a "
+                    f"time", "warning")
+                batch, k = batch[:1], 1
+                prompt = _staged_prompt(base, head, plan_text, state["done"], batch, own, s)
+            else:
+                log(db, task, f"Answer for {batch[0]} was too long; retrying with a smaller context", "warning")
+                lean = lean or build_context(db, project, task, False)
+                prompt = _staged_prompt(lean, head, plan_text, [], batch, own, s)
+            try:
+                out = call_agent(db, project, task, prompt, max_tokens=16000)
+            except RuntimeError as e2:
+                if "ran out of output tokens" not in str(e2) or len(batch) > 1:
+                    raise
+                state = {**state, "skipped": state.get("skipped", []) + batch}
+                task.input_context = {**task.input_context, "staged": state}
+                db.commit()
+                log(db, task, f"Skipped {batch[0]}: still too long for the local model; the review step checks what "
+                    "is missing", "warning")
+                continue
         answered = [f for f in out.get("files") or [] if isinstance(f, dict) and f.get("path")]
         written = write_files(db, project, task, answered)
         got = [p for p in batch if p in written]
@@ -401,6 +425,8 @@ def _develop_staged(db: Session, project: Project, task: Task, policy: str) -> d
         db.commit()
         log(db, task, f"Wrote {len(written)} file(s) ({len(state['done'])} of {len(planned)} planned): {', '.join(written)}",
             kind="output")
+    if state.get("skipped"):
+        notes.append(f"Not written by this step (too large for the local model): {', '.join(state['skipped'])}")
     return {"summary": state.get("summary", ""), "files": state["done"], "assumptions": state.get("assumptions", []),
             "notes": notes}
 

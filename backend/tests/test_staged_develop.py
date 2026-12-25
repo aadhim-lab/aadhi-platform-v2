@@ -121,3 +121,32 @@ def test_a_batch_too_long_for_the_model_is_written_one_file_at_a_time(client, mo
         out = runtime.h_develop(db, db.get(Project, pid), db.get(Task, tid))
     assert out["files"] == [p["path"] for p in PLAN[:3]]
     assert [len(a) for a in asked_log] == [2, 1, 1, 1]  # f0+f1 too long, then one file per call for the rest
+
+
+def test_oversized_rewrites_and_overflowing_files_are_skipped_not_blocking(client, monkeypatch):
+    pid, tid = _setup(client, monkeypatch, "skip@example.com")
+    with SessionLocal() as db:
+        p = db.get(Project, pid)
+        storage.write_workspace_file(p.tenant_id, p.id, "openapi.yaml", "paths:\n" + "  /x: {}\n" * 3000)
+    asked_log = []
+
+    def fake_agent(db, project, task, prompt, max_tokens=32000):
+        if "Do not write any file contents yet" in prompt:
+            return {"summary": "s", "files": [{"path": "src/a.js", "purpose": "a"}, {"path": "openapi.yaml", "purpose": "spec"},
+                                              {"path": "src/huge.js", "purpose": "huge"}]}
+        asked = prompt.split("consistent with the plan and the files above: ")[1].split(". Other files")[0].split(", ")
+        asked_log.append(asked)
+        if "src/huge.js" in asked:
+            raise RuntimeError("Local model qwen3-coder:30b ran out of output tokens")
+        return {"files": [{"path": x, "content": "ok"} for x in asked]}
+
+    monkeypatch.setattr(runtime, "call_agent", fake_agent)
+    monkeypatch.setattr(get_settings(), "local_staged_files_per_call", 1)
+    with SessionLocal() as db:
+        out = runtime.h_develop(db, db.get(Project, pid), db.get(Task, tid))
+        state = db.get(Task, tid).input_context["staged"]
+    assert out["files"] == ["src/a.js"]
+    assert state["skipped"] == ["openapi.yaml", "src/huge.js"]
+    assert ["openapi.yaml"] not in asked_log  # never asked to rewrite the large file
+    assert asked_log.count(["src/huge.js"]) == 2  # normal try, then a smaller-context try, then skipped
+    assert any("too large" in n for n in out["notes"])
