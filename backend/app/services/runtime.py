@@ -325,6 +325,29 @@ def _staged_plan(out: dict, limit: int) -> list[dict]:
     return plan[:limit]
 
 
+def _staged_prompt(base: str, head: str, plan_text: str, done: list[str], batch: list[str], own: dict[str, str],
+                   s) -> str:
+    """One staged call: shared context, the plan, this step's own nearest earlier files (bounded) and the batch."""
+    near = sorted(done, key=lambda p: (not any(p.rsplit("/", 1)[0] == b.rsplit("/", 1)[0] for b in batch), -done.index(p)))
+    ctx, used = [], 0
+    for path in near:
+        content = own.get(path, "")
+        if used + len(content) > s.local_staged_written_budget_chars:
+            continue
+        ctx.append(f"### Already written by this task: {path}\n```\n{content}\n```")
+        used += len(content)
+    rest = [p for p in done if not any(f"task: {p}\n" in c for c in ctx)]
+    if rest:
+        ctx.append("Also already written by this task (not shown): " + ", ".join(rest))
+    for path in batch:  # a planned file written by an earlier step: show it, so it is changed, not replaced blind
+        if path in own and path not in done:
+            ctx.append(f"### Current content of {path} (written by an earlier step: update it and keep everything it "
+                       f"already does)\n```\n{own[path][:s.local_staged_file_budget_chars]}\n```")
+    return (f"{base}\n\n{head}\n\n## File plan for this task\n{plan_text}\n\n" + "\n\n".join(ctx)
+            + f"\n\nWrite now only these files, complete and production-ready, consistent with the plan and the "
+            f"files above: {', '.join(batch)}. Other files of the plan are written in later steps.\n\n{FILES_SCHEMA}")
+
+
 def _develop_staged(db: Session, project: Project, task: Task, policy: str) -> dict:
     """Plan the task's files, then write them a few at a time. Progress is kept on the task, so a retry after a
     failure resumes with the files still missing instead of starting again."""
@@ -354,22 +377,18 @@ def _develop_staged(db: Session, project: Project, task: Task, policy: str) -> d
     while remaining := [p for p in planned if p not in state["done"]]:
         batch = remaining[:k]
         own = storage.read_workspace(project.tenant_id, project.id)
-        written_ctx, used = [], 0
-        for path in state["done"]:
-            content = own.get(path, "")
-            if used + len(content) > s.local_staged_file_budget_chars:
-                written_ctx.append(f"(and {len(state['done']) - len(written_ctx)} more already written)")
-                break
-            written_ctx.append(f"### Already written by this task: {path}\n```\n{content}\n```")
-            used += len(content)
-        for path in batch:  # a planned file written by an earlier step: show it, so it is changed, not replaced blind
-            if path in own and path not in state["done"]:
-                written_ctx.append(f"### Current content of {path} (written by an earlier step: update it and keep "
-                                   f"everything it already does)\n```\n{own[path][:s.local_staged_file_budget_chars]}\n```")
-        prompt = (f"{base}\n\n{head}\n\n## File plan for this task\n{plan_text}\n\n" + "\n\n".join(written_ctx)
-                  + f"\n\nWrite now only these files, complete and production-ready, consistent with the plan and the "
-                  f"files above: {', '.join(batch)}. Other files of the plan are written in later steps.\n\n{FILES_SCHEMA}")
-        out = call_agent(db, project, task, prompt, max_tokens=16000)
+        try:
+            out = call_agent(db, project, task, _staged_prompt(base, head, plan_text, state["done"], batch, own, s),
+                             max_tokens=16000)
+        except RuntimeError as e:
+            if "ran out of output tokens" not in str(e) or len(batch) == 1:
+                raise
+            # the answer did not fit: write the first of these files on its own and carry on
+            log(db, task, f"Answer for {len(batch)} files was too long; writing the rest of this step one file at a "
+                f"time", "warning")
+            batch, k = batch[:1], 1
+            out = call_agent(db, project, task, _staged_prompt(base, head, plan_text, state["done"], batch, own, s),
+                             max_tokens=16000)
         answered = [f for f in out.get("files") or [] if isinstance(f, dict) and f.get("path")]
         written = write_files(db, project, task, answered)
         got = [p for p in batch if p in written]

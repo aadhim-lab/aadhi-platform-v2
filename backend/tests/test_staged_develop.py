@@ -101,3 +101,23 @@ def test_staged_step_sees_existing_files_it_plans_to_change(client, monkeypatch)
         runtime.h_develop(db, db.get(Project, pid), db.get(Task, tid))
     assert "Current content of src/server.js" in prompts[1] and "listMeetings" in prompts[1]
     assert "only if your part must change it" in prompts[0]
+
+
+def test_a_batch_too_long_for_the_model_is_written_one_file_at_a_time(client, monkeypatch):
+    pid, tid = _setup(client, monkeypatch, "overflow@example.com")
+    asked_log = []
+
+    def fake_agent(db, project, task, prompt, max_tokens=32000):
+        if "Do not write any file contents yet" in prompt:
+            return {"summary": "s", "files": PLAN[:3]}
+        asked = prompt.split("consistent with the plan and the files above: ")[1].split(". Other files")[0].split(", ")
+        asked_log.append(asked)
+        if len(asked) > 1:
+            raise RuntimeError("ollama/qwen3-coder:30b (try 1): Local model qwen3-coder:30b ran out of output tokens")
+        return {"files": [{"path": asked[0], "content": "x" * 5000}]}
+
+    monkeypatch.setattr(runtime, "call_agent", fake_agent)
+    with SessionLocal() as db:
+        out = runtime.h_develop(db, db.get(Project, pid), db.get(Task, tid))
+    assert out["files"] == [p["path"] for p in PLAN[:3]]
+    assert [len(a) for a in asked_log] == [2, 1, 1, 1]  # f0+f1 too long, then one file per call for the rest
