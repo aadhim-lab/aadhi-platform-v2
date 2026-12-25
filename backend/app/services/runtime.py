@@ -472,8 +472,15 @@ def h_review(db: Session, project: Project, task: Task) -> dict:
     out = call_agent(db, project, task, f"{build_context(db, project, task, True, 220_000)}\n\nYou are the independent reviewer. "
                                         f"Evaluate the workspace against the acceptance criteria.\n{REVIEW_SCHEMA}", max_tokens=16000)
     findings = [f for f in out.get("findings", []) if isinstance(f, dict)]
+    flagged = {str(f.get("file") or "") for f in findings}
+    stubs = [f for f in scanners.placeholder_scan(storage.read_workspace(project.tenant_id, project.id))
+             if f["file"] not in flagged]
+    if stubs:
+        log(db, task, f"Placeholder check: {len(stubs)} file(s) simulate or stub required behaviour: "
+                      f"{', '.join(f['file'] for f in stubs[:10])}", "warn")
+        findings += stubs
     blocking = [f for f in findings if f.get("severity") in ("critical", "high")]
-    verdict = out.get("verdict", "changes_requested" if blocking else "approve")
+    verdict = "changes_requested" if stubs else out.get("verdict", "changes_requested" if blocking else "approve")
     defects = []
     for f in findings:
         if f.get("severity") in ("critical", "high", "medium"):

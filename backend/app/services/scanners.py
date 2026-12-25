@@ -128,3 +128,35 @@ def static_checks(files: dict[str, str], timeout: int = 60) -> dict:
     skipped = sum(r["status"] == "skipped" for r in results)
     return {"kind": "static", "passed": passed, "failed": failed, "skipped": skipped, "results": results,
             "note": "Syntax/structure validation only. Generated tests are not executed without an isolated sandbox worker."}
+
+
+# Wording that marks unfinished or simulated behaviour in shipped source code. Governance: never present mock data as
+# production data, so this is a high finding the review step sends back for correction.
+_PLACEHOLDER = re.compile(
+    r"(in a real (implementation|app|application)|for now,? we('ll| will)? (simulate|mock|fake|hard-?code)|"
+    r"\bsimulat(e|es|ed|ing) (the )?(connection|response|call|login|payment|upload|api|data)|"
+    r"\b(mock|fake|dummy) (data|participants?|users?|response|results?)\b|TODO: implement|not implemented yet|"
+    r"placeholder (implementation|logic|data))", re.I)
+_SOURCE_EXT = (".py", ".js", ".jsx", ".ts", ".tsx", ".dart", ".kt", ".swift", ".java", ".go", ".rb", ".php", ".cs")
+
+
+def _is_test_path(path: str) -> bool:
+    p = "/" + path.lower()
+    return any(x in p for x in ("/test/", "/tests/", "/__tests__/", "/spec/", "/fixtures/", "/mocks/", "/seeds/")) or \
+        any(p.endswith(x) for x in ("_test.dart", ".test.js", ".test.ts", ".spec.js", ".spec.ts", "_test.py", "_test.go"))
+
+
+def placeholder_scan(files: dict[str, str]) -> list[dict]:
+    """Shipped source code that simulates or stubs what the requirement asks for (one finding per file)."""
+    out = []
+    for path, content in files.items():
+        if not path.endswith(_SOURCE_EXT) or _is_test_path(path):
+            continue
+        for n, line in enumerate(content.splitlines(), 1):
+            if _PLACEHOLDER.search(line):
+                out.append({"severity": "high", "file": path, "line": n,
+                            "message": f"Simulated or unfinished behaviour at line {n} ('{line.strip()[:120]}'). "
+                                       "Replace it with the real implementation using the configured services; when a "
+                                       "service is not configured, show that clearly instead of fake data."})
+                break
+    return out
