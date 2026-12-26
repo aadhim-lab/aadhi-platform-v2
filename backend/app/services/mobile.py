@@ -133,6 +133,11 @@ def request_build(db: Session, project: Project, platform: str, purpose: str, us
         raise MobileError("Before publishing to the store, add " + "; ".join(missing) + ".")
     active = db.scalars(select(MobileBuild).where(MobileBuild.project_id == project.id, MobileBuild.platform == platform,
                                                   MobileBuild.status.in_(("queued", "building")))).first()
+    if active and not db.scalars(select(BackgroundJob.id).where(
+            BackgroundJob.kind.in_(("mobile_build", "mobile_watch")), BackgroundJob.status.in_(("queued", "running")),
+            BackgroundJob.payload["mobile_build_id"].as_string() == active.id)).first():
+        active.status, active.error = "failed", "The build job stopped before finishing."  # stale: nothing follows it
+        active = None
     if active:
         raise MobileError(f"A {platform} build is already running.")
     b = MobileBuild(tenant_id=project.tenant_id, project_id=project.id, platform=platform, purpose=purpose,
@@ -325,6 +330,12 @@ def analyzer_errors(log: str, app_dir: str, limit: int = 60) -> list[dict]:
         if len(out) >= limit:
             break
     return out
+
+
+def job_gave_up(db: Session, job: BackgroundJob) -> None:
+    b = db.get(MobileBuild, (job.payload or {}).get("mobile_build_id"))
+    if b and b.status in ("queued", "building"):
+        _finish(db, db.get(Project, b.project_id), b, "failed", f"The platform could not run the build: {job.error}"[:500])
 
 
 def _finish(db: Session, project: Project, b: MobileBuild, status: str, error: str) -> dict:

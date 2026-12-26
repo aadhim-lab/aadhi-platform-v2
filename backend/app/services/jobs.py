@@ -334,5 +334,7 @@ def run(db: Session, job: BackgroundJob) -> None:
         job.error = _friendly_error(e)
         job.status = "queued" if job.attempts < job.max_attempts and job.kind != "publish" else "failed"
         job.run_after = datetime.now(timezone.utc) + timedelta(seconds=30 * job.attempts)
+    if job.status == "failed" and job.kind in ("mobile_build", "mobile_watch"):
+        mobile.job_gave_up(db, job)  # never leave the build "queued" forever, which would block the next one
     job.lease_until = None
     db.commit()

@@ -300,3 +300,21 @@ def test_updating_an_existing_actions_variable_accepts_204(gh):
 
     assert GitHub(stub_github.TOKEN).patch("/repos/acme/shop/actions/variables/ASF_APP_ID",
                                             {"name": "ASF_APP_ID", "value": "x"}) == {}
+
+
+def test_a_build_whose_job_died_does_not_block_the_next_one(client, gh):
+    from app.models import BackgroundJob, MobileBuild
+
+    pid = _project(client, "Stale Org", "stalebuild@example.com")
+    _released_with_flutter_app(pid)
+    client.post(f"/api/v1/projects/{pid}/mobile/publish")
+    drain()
+    first = client.post(f"/api/v1/projects/{pid}/mobile/builds", json={"platform": "android"}).json()
+    with SessionLocal() as db:  # the job gave up (as after an unexpected error) and left the build queued
+        for j in db.query(BackgroundJob).filter(BackgroundJob.project_id == pid, BackgroundJob.kind == "mobile_build"):
+            j.status = "failed"
+        db.commit()
+    r = client.post(f"/api/v1/projects/{pid}/mobile/builds", json={"platform": "android"})
+    assert r.status_code == 201, r.text
+    with SessionLocal() as db:
+        assert db.get(MobileBuild, first["id"]).status == "failed"
