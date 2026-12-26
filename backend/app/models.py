@@ -421,7 +421,7 @@ class Defect(ProjectScoped, Base):
     title: Mapped[str] = mapped_column(String(300))
     description: Mapped[str] = mapped_column(Text, default="")
     severity: Mapped[str] = mapped_column(String(20), default="medium")
-    status: Mapped[str] = mapped_column(String(20), default="open")  # open|fixing|resolved|wont_fix
+    status: Mapped[str] = mapped_column(String(20), default="open")  # open|fixing|resolved|wont_fix|superseded
     release_blocking: Mapped[bool] = mapped_column(Boolean, default=False)
     source_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     fix_task_id: Mapped[str | None] = mapped_column(String(32), nullable=True)

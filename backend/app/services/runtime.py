@@ -685,6 +685,45 @@ def h_release(db: Session, project: Project, task: Task) -> dict:
             "failed_gates": failed}
 
 
+GATE_KINDS = ("review", "qa", "security")
+
+
+def improve(db: Session, project: Project, user_id: str | None) -> dict:
+    """Start another fix-and-re-check round after the release gates blocked a delivery.
+
+    The open gate findings are superseded rather than resolved: every gate (review, QA, security) runs again on the
+    current code with a fresh correction budget, re-raises whatever still fails, and sends it to the specialist who
+    wrote the file. Documentation and the release gate then run again. Limited by max_improve_rounds."""
+    if project.status != "release_blocked":
+        raise ValueError("Only a project whose release was blocked can start an improvement round")
+    tasks = list(db.scalars(select(Task).where(Task.project_id == project.id)))
+    release = next((t for t in tasks if t.key == "T-RELEASE"), None)
+    if not release:
+        raise ValueError("This project has no release step")
+    rounds = int((release.input_context or {}).get("improve_rounds", 0))
+    limit = get_settings().max_improve_rounds
+    if rounds >= limit:
+        raise ValueError(f"The limit of {limit} improvement rounds is reached; review the open findings by hand")
+    gates_ = [t for t in tasks if t.kind in GATE_KINDS and t.correction_of is None]
+    gate_ids = {t.id for t in gates_}
+    superseded = 0
+    for d in db.scalars(select(Defect).where(Defect.project_id == project.id, Defect.status.in_(("open", "fixing")))):
+        if d.source_task_id in gate_ids:
+            d.status = "superseded"
+            superseded += 1
+    for t in gates_ + [x for x in tasks if x.kind == "docs" and x.correction_of is None]:
+        t.input_context = {**(t.input_context or {}), "cycles": 0}
+        t.status, t.attempts, t.error, t.lease_until = "pending", 0, "", None
+    release.input_context = {**(release.input_context or {}), "improve_rounds": rounds + 1}
+    release.status, release.attempts, release.error, release.lease_until = "pending", 0, "", None
+    project.status = "paused"
+    orchestrator.start(db, project, user_id)
+    log(db, release, f"Improvement round {rounds + 1} of {limit}: {superseded} open finding(s) will be re-checked; "
+                     f"review, QA and security run again and send what still fails to the specialist who wrote it.",
+        "info", "handoff")
+    return {"round": rounds + 1, "limit": limit, "rechecked_findings": superseded}
+
+
 HANDLERS = {
     "discovery": h_discovery,
     "analyse": h_documents,

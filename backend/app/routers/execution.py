@@ -32,7 +32,7 @@ from ..models import (
 )
 from ..netguard import UnsafeTarget, check_url, private_targets_allowed
 from ..security import decrypt_secret
-from ..services import gates, orchestrator, storage
+from ..services import gates, orchestrator, runtime, storage
 from ..services.github import GitHub, GitHubError
 
 router = APIRouter(prefix="/projects/{project_id}", tags=["execution"])
@@ -109,6 +109,20 @@ def resume(project_id: str, p: Principal = Depends(require("workflow.run")), db:
     db.commit()
     orchestrator.signal()
     return {"status": proj.status}
+
+
+@router.post("/improve")
+def improve(project_id: str, p: Principal = Depends(require("workflow.run")), db: Session = Depends(get_db)):
+    """Fix and re-check: another correction round after the release gates blocked a delivery."""
+    proj = get_project_for(db, p, project_id)
+    try:
+        res = runtime.improve(db, proj, p.user.id)
+    except ValueError as e:
+        raise HTTPException(409, str(e)) from e
+    audit.record(db, "workflow.improve", resource_type="project", resource_id=proj.id, data=res, **p.audit_kwargs())
+    db.commit()
+    orchestrator.signal()
+    return {"status": proj.status, **res}
 
 
 @router.post("/cancel")

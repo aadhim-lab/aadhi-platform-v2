@@ -28,7 +28,11 @@ SAST_RULES = [
     ("py-exec", re.compile(r"\bexec\s*\("), "high", (".py",), "Use of exec()"),
     ("py-shell-true", re.compile(r"subprocess\.\w+\(.*shell\s*=\s*True"), "high", (".py",), "subprocess with shell=True"),
     ("py-pickle", re.compile(r"pickle\.loads?\("), "medium", (".py",), "Unpickling untrusted data"),
-    ("sql-concat", re.compile(r"(?i)(execute|query)\s*\(\s*f?['\"].*(select|insert|update|delete).*(\{|\+|%s?['\"]\s*%)"), "high",
+    # The SQL keyword and the interpolation must sit in the same string literal (a callback after a constant query
+    # such as query('SELECT NOW()', (err) => {...}) is not concatenation).
+    ("sql-concat", re.compile(r"(?i)(execute|query)\s*\(\s*(f['\"][^'\"\n]*\b(select|insert|update|delete)\b[^'\"\n]*\{|"
+                              r"`[^`]*\b(select|insert|update|delete)\b[^`]*\$\{|"
+                              r"['\"`][^'\"`\n]*\b(select|insert|update|delete)\b[^'\"`\n]*['\"`]\s*(\+|%\s*[\w(]))"), "high",
      (".py", ".js", ".ts", ".php", ".java"), "Possible SQL built by string concatenation"),
     ("js-eval", re.compile(r"\beval\s*\(|new Function\s*\("), "high", (".js", ".ts", ".tsx", ".jsx"), "Dynamic code evaluation"),
     ("react-dangerous-html", re.compile(r"dangerouslySetInnerHTML"), "medium", (".tsx", ".jsx"), "Raw HTML injection point"),
@@ -88,6 +92,18 @@ def dependency_review(files: dict[str, str]) -> list[dict]:
     return out
 
 
+_ESM = re.compile(r"^\s*(import\s[^(]|import\s*\{|export\s)", re.M)
+_JSX = re.compile(r"(return\s*\(?\s*<[A-Za-z>]|=>\s*\(?\s*<[A-Za-z>]|<\/[A-Za-z][\w.]*>|<[A-Z][\w.]*(\s[^<>]*)?\/>)")
+
+
+def _node_error(stderr: str) -> str:
+    """The useful part of node --check output: the error and its line, not the trailing 'Node.js vX' banner."""
+    lines = [ln for ln in stderr.strip().splitlines() if ln.strip()]
+    err = next((ln.strip() for ln in lines if re.match(r"\s*\w*Error\b", ln)), lines[-1] if lines else "Syntax error")
+    m = re.search(r":(\d+)\s*$", lines[0]) if lines else None
+    return f"line {m.group(1)}: {err}" if m else err
+
+
 def static_checks(files: dict[str, str], timeout: int = 60) -> dict:
     """Syntax validation without execution. Returns a test-run style report."""
     results = []
@@ -111,12 +127,19 @@ def static_checks(files: dict[str, str], timeout: int = 60) -> dict:
                 except json.JSONDecodeError as e:
                     status, detail = "failed", f"Invalid JSON: {e.msg} (line {e.lineno})"
             elif ext in (".js", ".mjs", ".cjs") and node:
+                if ext == ".js" and _JSX.search(content):
+                    results.append({"file": path, "status": "skipped",
+                                    "detail": "JSX needs the app's build step; not checked offline"})
+                    continue
+                # ES module syntax in a .js file is valid for bundlers and "type": "module" packages; check it as a module
+                if ext == ".js" and _ESM.search(content):
+                    ext = ".mjs"
                 f = Path(tmp) / ("c" + ext)
                 f.write_text(content, encoding="utf-8")
                 try:
                     r = subprocess.run([node, "--check", str(f)], capture_output=True, text=True, timeout=timeout)
                     status = "passed" if r.returncode == 0 else "failed"
-                    detail = r.stderr.strip().splitlines()[-1] if r.returncode else ""
+                    detail = _node_error(r.stderr) if r.returncode else ""
                 except subprocess.TimeoutExpired:
                     status, detail = "failed", "Syntax check timed out"
             elif ext in (".yml", ".yaml", ".toml", ".ts", ".tsx", ".jsx", ".html", ".css", ".md", ".sql", ".txt", ".env",

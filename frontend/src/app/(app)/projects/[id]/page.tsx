@@ -1,7 +1,7 @@
 "use client";
 import { Archive,
   Bot, CheckSquare, ClipboardList, Code2, FileSearch, GitBranch, Image as ImageIcon, Package, Pause, Play, Plus, RotateCcw,
-  Plug, ShieldCheck, Square, Terminal, Wand2,
+  Plug, ShieldCheck, Square, Terminal, Wand2, Wrench,
 } from "lucide-react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
@@ -74,6 +74,7 @@ function ProjectView() {
         {can("workflow.run") && btn(p.status === "approved", "/start", "Start execution", Play, "primary")}
         {can("workflow.run") && btn(["running", "blocked"].includes(p.status), "/pause", "Pause", Pause)}
         {can("workflow.run") && btn(["paused", "blocked"].includes(p.status), "/resume", "Resume", RotateCcw, "primary")}
+        {can("workflow.run") && btn(p.status === "release_blocked", "/improve", "Fix and re-check", Wrench, "primary")}
         {can("workflow.run") && btn(["running", "paused", "blocked", "approved"].includes(p.status), "/cancel", "Cancel", Square, "danger")}
         {can("projects.edit") && btn(["draft", "analysed", "planned", "cancelled", "delivered", "release_blocked"].includes(p.status), "/archive", "Archive", Archive)}
       </div>

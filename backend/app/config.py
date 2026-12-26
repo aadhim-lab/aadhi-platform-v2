@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     task_lease_seconds: int = 1800
     max_task_attempts: int = 3
     max_correction_cycles: int = 2
+    # extra fix-and-re-check rounds a person can start after the release gates blocked a delivery
+    max_improve_rounds: int = 3
     sandbox_timeout_seconds: int = 120
     artifact_dir: str = "/data/artifacts"
     # Storage for workspaces and artifacts: "local" (the volume above, shared by api and worker) or "s3" (any
