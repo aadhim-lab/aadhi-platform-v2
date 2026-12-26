@@ -85,3 +85,11 @@ def test_sql_rule_needs_interpolation_inside_the_query_string():
     assert not hits("db.query('SELECT * FROM users WHERE id = $1', [id]);")
     assert hits("db.query('SELECT * FROM users WHERE id = ' + id);")
     assert hits("db.query(`SELECT * FROM users WHERE id = ${id}`);")
+
+
+def test_server_secret_in_mobile_app_is_a_high_finding():
+    code = "final s = String.fromEnvironment('LIVEKIT_API_SECRET', defaultValue: '');\n"
+    hits = [f for f in scanners.sast_scan({"mobile/lib/screens/room.dart": code}) if f["rule"] == "client-side-secret"]
+    assert hits and hits[0]["severity"] == "high"
+    assert not [f for f in scanners.sast_scan({"src/livekit.js": "const s = process.env.LIVEKIT_API_SECRET;"})
+                if f["rule"] == "client-side-secret"]

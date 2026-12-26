@@ -34,6 +34,10 @@ SAST_RULES = [
                               r"`[^`]*\b(select|insert|update|delete)\b[^`]*\$\{|"
                               r"['\"`][^'\"`\n]*\b(select|insert|update|delete)\b[^'\"`\n]*['\"`]\s*(\+|%\s*[\w(]))"), "high",
      (".py", ".js", ".ts", ".php", ".java"), "Possible SQL built by string concatenation"),
+    # a mobile or browser app ships to every user, so a server-side secret referenced there is exposed
+    ("client-side-secret", re.compile(r"(?i)\b[A-Z0-9_]*(API_SECRET|SECRET_KEY|CLIENT_SECRET|JWT_SECRET|SERVICE_ACCOUNT)\b"),
+     "high", (".dart", ".jsx", ".tsx", ".swift", ".kt"), "Server-side secret referenced in client app code; mint "
+     "short-lived tokens on the backend instead"),
     ("js-eval", re.compile(r"\beval\s*\(|new Function\s*\("), "high", (".js", ".ts", ".tsx", ".jsx"), "Dynamic code evaluation"),
     ("react-dangerous-html", re.compile(r"dangerouslySetInnerHTML"), "medium", (".tsx", ".jsx"), "Raw HTML injection point"),
     ("jwt-none", re.compile(r"(?i)algorithms?\s*=\s*\[?['\"]none['\"]"), "critical", (".py", ".js", ".ts"), "JWT 'none' algorithm"),
