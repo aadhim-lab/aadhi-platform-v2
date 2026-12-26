@@ -293,3 +293,10 @@ def test_publication_hides_personal_email_and_republish_fast_forwards(gh):
     second = gh.commits[gh.refs["asf/shop-1"]]
     assert second["parents"] == [first]
     assert second["author"]["email"] == "7+acme-bot@users.noreply.github.com" == second["committer"]["email"]
+
+
+def test_updating_an_existing_actions_variable_accepts_204(gh):
+    from app.services.github import GitHub
+
+    assert GitHub(stub_github.TOKEN).patch("/repos/acme/shop/actions/variables/ASF_APP_ID",
+                                            {"name": "ASF_APP_ID", "value": "x"}) == {}

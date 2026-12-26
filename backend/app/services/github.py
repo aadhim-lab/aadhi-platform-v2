@@ -52,7 +52,8 @@ class GitHub:
         return self._req("POST", path, json=body).json()
 
     def patch(self, path: str, body: dict) -> dict:
-        return self._req("PATCH", path, json=body).json()
+        r = self._req("PATCH", path, json=body)
+        return r.json() if r.content else {}  # some endpoints (Actions variables) answer 204 No Content
 
     def put(self, path: str, body: dict) -> None:
         self._req("PUT", path, json=body)
