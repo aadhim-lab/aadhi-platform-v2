@@ -281,3 +281,15 @@ def test_failed_build_reports_the_run(client, gh):
     drain()
     build = client.get(f"/api/v1/projects/{pid}/mobile").json()["builds"][0]
     assert build["status"] == "failed" and "failed on GitHub" in build["error"] and build["run_url"]
+
+
+def test_publication_hides_personal_email_and_republish_fast_forwards(gh):
+    from app.services.github import GitHub
+
+    g = GitHub(stub_github.TOKEN)
+    g.publish("acme/shop", "main", "asf/shop-1", {"a.txt": "1"}, "first", "PR", "body")
+    first = gh.refs["asf/shop-1"]
+    g.publish("acme/shop", "main", "asf/shop-1", {"a.txt": "2"}, "second", "PR", "body")
+    second = gh.commits[gh.refs["asf/shop-1"]]
+    assert second["parents"] == [first]
+    assert second["author"]["email"] == "7+acme-bot@users.noreply.github.com" == second["committer"]["email"]

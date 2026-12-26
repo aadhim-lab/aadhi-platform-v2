@@ -119,6 +119,17 @@ class GitHub:
             return base64.b64decode(data["content"]).decode("utf-8", errors="replace")
         return ""
 
+    def noreply_identity(self) -> dict | None:
+        """Commit as the account's private GitHub noreply address, so a personal email never lands in history
+        (GitHub would otherwise use the account's primary email)."""
+        try:
+            u = self.whoami()
+        except GitHubError:
+            return None
+        if not u.get("id") or not u.get("login"):
+            return None
+        return {"name": u.get("name") or u["login"], "email": f"{u['id']}+{u['login']}@users.noreply.github.com"}
+
     # ---------------------------------------------------------------- publication
     def publish(self, full_name: str, base_branch: str, new_branch: str, files: dict[str, str],
                 message: str, pr_title: str, pr_body: str) -> dict:
@@ -132,8 +143,18 @@ class GitHub:
             blob = self.post(f"/repos/{full_name}/git/blobs", {"content": content, "encoding": "utf-8"})
             entries.append({"path": path, "mode": "100644", "type": "blob", "sha": blob["sha"]})
         tree = self.post(f"/repos/{full_name}/git/trees", {"base_tree": base_commit["tree"]["sha"], "tree": entries})
-        commit = self.post(f"/repos/{full_name}/git/commits",
-                           {"message": message, "tree": tree["sha"], "parents": [base_sha]})
+        # A republish adds a commit on top of the existing feature branch (a fast-forward), never rewrites it.
+        parent = base_sha
+        try:
+            parent = self.get(f"/repos/{full_name}/git/ref/heads/{new_branch}")["object"]["sha"]
+        except GitHubError as e:
+            if e.status != 404:
+                raise
+        commit_body = {"message": message, "tree": tree["sha"], "parents": [parent]}
+        ident = self.noreply_identity()
+        if ident:
+            commit_body["author"] = commit_body["committer"] = ident
+        commit = self.post(f"/repos/{full_name}/git/commits", commit_body)
         try:
             self.post(f"/repos/{full_name}/git/refs", {"ref": f"refs/heads/{new_branch}", "sha": commit["sha"]})
         except GitHubError as e:

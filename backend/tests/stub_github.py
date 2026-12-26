@@ -79,7 +79,7 @@ class Handler(BaseHTTPRequestHandler):
         r, path = STATE["repo"], urlsplit(self.path).path
         full = "acme/shop"
         if path == "/user":
-            return self._send(200, {"login": "acme-bot"})
+            return self._send(200, {"login": "acme-bot", "id": 7})
         if path == "/user/repos":
             return self._send(200, [{"full_name": full, "private": True, "default_branch": "main",
                                      "permissions": {"push": True}, "pushed_at": "2026-12-01T00:00:00Z"}])
