@@ -271,3 +271,15 @@ def test_pubspec_setup_adds_sdk_constraint_and_missing_asset_folders(tmp_path):
     assert "assets/logo.png" not in text and "assets/images/" in text
     assert len(notes) == 3
     assert setup.pubspec(str(tmp_path)) == []  # nothing left to fix
+
+
+def test_pubspec_setup_adds_flutter_test_when_the_app_has_tests(tmp_path):
+    (tmp_path / "test").mkdir()
+    (tmp_path / "pubspec.yaml").write_text("name: app\nenvironment:\n  sdk: '>=3.3.0 <4.0.0'\n\ndependencies:\n  flutter:\n"
+                                           "    sdk: flutter\n\nflutter:\n  uses-material-design: true\n")
+    assert setup.pubspec(str(tmp_path)) == ["added flutter_test for the app's tests"]
+    import yaml
+
+    doc = yaml.safe_load((tmp_path / "pubspec.yaml").read_text())
+    assert doc["dev_dependencies"] == {"flutter_test": {"sdk": "flutter"}} and doc["flutter"]["uses-material-design"]
+    assert setup.pubspec(str(tmp_path)) == []

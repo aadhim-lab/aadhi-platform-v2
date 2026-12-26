@@ -1,3 +1,4 @@
+# ruff: noqa: E501
 """After the release gates block a delivery, a person can start another fix-and-re-check round, and the offline checks
 no longer report valid modern JavaScript as broken."""
 from __future__ import annotations
@@ -93,3 +94,35 @@ def test_server_secret_in_mobile_app_is_a_high_finding():
     assert hits and hits[0]["severity"] == "high"
     assert not [f for f in scanners.sast_scan({"src/livekit.js": "const s = process.env.LIVEKIT_API_SECRET;"})
                 if f["rule"] == "client-side-secret"]
+
+
+LOG = """2026-12-26T12:15:10.1Z   error \u2022 The setter 'onParticipantConnected' isn't defined for the type 'Room'. Try importing \u2022 lib/screens/meeting_room_screen.dart:67:13 \u2022 undefined_setter
+2026-12-26T12:15:10.2Z   error \u2022 The setter 'onParticipantConnected' isn't defined for the type 'Room'. Try importing \u2022 lib/screens/meeting_room_screen.dart:67:13 \u2022 undefined_setter
+2026-12-26T12:15:10.3Z warning \u2022 Unused import \u2022 lib/utils/validators.dart:1:8 \u2022 unused_import
+2026-12-26T12:15:10.4Z    info \u2022 'withOpacity' is deprecated \u2022 lib/widgets/m.dart:3:1 \u2022 deprecated_member_use
+"""
+
+
+def test_real_build_compile_errors_become_fixes_for_the_mobile_developer(client):
+    from app.services import mobile, runtime
+
+    errs = mobile.analyzer_errors(LOG, "mobile")
+    assert errs == [{"file": "mobile/lib/screens/meeting_room_screen.dart", "line": 67, "code": "undefined_setter",
+                     "message": "The setter 'onParticipantConnected' isn't defined for the type 'Room'. Try importing"}]
+    pid = _blocked_project(client, "improve-build@example.com")
+    with SessionLocal() as db:
+        p = db.get(Project, pid)
+        db.add(Task(tenant_id=p.tenant_id, project_id=pid, key="T-MOB", title="m", kind="develop",
+                    capability="mobile_development", objective="x", expected_output="x", status="done", input_context={},
+                    output={"files": ["mobile/lib/screens/meeting_room_screen.dart"]}))
+        db.commit()
+        assert runtime.add_build_defects(db, p, errs) is False  # blocked project: waits for Fix and re-check
+        db.commit()
+    r = client.post(f"/api/v1/projects/{pid}/improve").json()
+    assert r["build_errors"] == 1
+    with SessionLocal() as db:
+        fixes = db.scalars(select(Task).where(Task.project_id == pid, Task.key.like("T-FIX%"))).all()
+        assert [(f.capability, f.input_context["defects"][0]["file"]) for f in fixes] == [
+            ("mobile_development", "mobile/lib/screens/meeting_room_screen.dart")]
+        qa = db.scalars(select(Task).where(Task.project_id == pid, Task.key == "T-QA")).one()
+        assert qa.status == "pending"

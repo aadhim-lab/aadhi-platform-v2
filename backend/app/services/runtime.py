@@ -685,6 +685,44 @@ def h_release(db: Session, project: Project, task: Task) -> dict:
             "failed_gates": failed}
 
 
+BUILD_MARK = "(flutter-analyze)"
+
+
+def add_build_defects(db: Session, project: Project, errors: list[dict], run_url: str = "") -> bool:
+    """Compile errors from a real mobile build become release-blocking defects owned by the QA gate. When the QA gate
+    has not run yet in the current round, the fixes are created at once; otherwise Fix and re-check picks them up.
+    Returns True when fix tasks were created."""
+    qa = db.scalars(select(Task).where(Task.project_id == project.id, Task.kind == "qa",
+                                       Task.correction_of.is_(None))).first()
+    if not qa:
+        return False
+    for d in db.scalars(select(Defect).where(Defect.project_id == project.id, Defect.status == "open",
+                                             Defect.description.like(f"%{BUILD_MARK}"))):
+        d.status = "superseded"  # the newest build is the truth
+    items = []
+    for e in errors:
+        d = Defect(tenant_id=project.tenant_id, project_id=project.id, title=f"Build error: {e['file']}:{e['line']}"[:300],
+                   description=f"{e['message']} [{e.get('code', '')}] {BUILD_MARK}", severity="high",
+                   release_blocking=True, source_task_id=qa.id)
+        db.add(d)
+        db.flush()
+        items.append({"severity": "high", "file": e["file"], "message": f"line {e['line']}: {e['message']}",
+                      "defect_id": d.id})
+    if project.status == "running" and qa.status in ("pending", "ready"):
+        return _correction(db, project, qa, items, "build")
+    return False
+
+
+def _open_build_items(db: Session, project: Project) -> list[dict]:
+    out = []
+    for d in db.scalars(select(Defect).where(Defect.project_id == project.id, Defect.status.in_(("open", "fixing")),
+                                             Defect.description.like(f"%{BUILD_MARK}"))):
+        f, _, line = d.title.removeprefix("Build error: ").rpartition(":")
+        out.append({"severity": "high", "file": f, "message": f"line {line}: {d.description.replace(BUILD_MARK, '').strip()}",
+                    "defect_id": d.id})
+    return out
+
+
 GATE_KINDS = ("review", "qa", "security")
 
 
@@ -706,9 +744,11 @@ def improve(db: Session, project: Project, user_id: str | None) -> dict:
         raise ValueError(f"The limit of {limit} improvement rounds is reached; review the open findings by hand")
     gates_ = [t for t in tasks if t.kind in GATE_KINDS and t.correction_of is None]
     gate_ids = {t.id for t in gates_}
+    build_items = _open_build_items(db, project)
+    build_ids = {i["defect_id"] for i in build_items}
     superseded = 0
     for d in db.scalars(select(Defect).where(Defect.project_id == project.id, Defect.status.in_(("open", "fixing")))):
-        if d.source_task_id in gate_ids:
+        if d.source_task_id in gate_ids and d.id not in build_ids:
             d.status = "superseded"
             superseded += 1
     for t in gates_ + [x for x in tasks if x.kind == "docs" and x.correction_of is None]:
@@ -716,12 +756,15 @@ def improve(db: Session, project: Project, user_id: str | None) -> dict:
         t.status, t.attempts, t.error, t.lease_until = "pending", 0, "", None
     release.input_context = {**(release.input_context or {}), "improve_rounds": rounds + 1}
     release.status, release.attempts, release.error, release.lease_until = "pending", 0, "", None
+    qa = next((t for t in gates_ if t.kind == "qa"), None)
+    if qa and build_items:
+        _correction(db, project, qa, build_items, "build")  # compile errors from the real build go straight to fixes
     project.status = "paused"
     orchestrator.start(db, project, user_id)
     log(db, release, f"Improvement round {rounds + 1} of {limit}: {superseded} open finding(s) will be re-checked; "
                      f"review, QA and security run again and send what still fails to the specialist who wrote it.",
         "info", "handoff")
-    return {"round": rounds + 1, "limit": limit, "rechecked_findings": superseded}
+    return {"round": rounds + 1, "limit": limit, "rechecked_findings": superseded, "build_errors": len(build_items)}
 
 
 HANDLERS = {

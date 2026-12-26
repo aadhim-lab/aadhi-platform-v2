@@ -75,6 +75,14 @@ def pubspec(app_dir: str) -> list[str]:
             text = re.sub(r"^(name:.*\n)", r"\1environment:\n  sdk: '>=3.3.0 <4.0.0'\n", text, count=1, flags=re.M)
         open(path, "w", encoding="utf-8").write(text)
         notes.append("added Dart SDK constraint")
+    if os.path.isdir(os.path.join(app_dir, "test")) and not re.search(r"^\s+flutter_test:", text, re.M):
+        if re.search(r"^dev_dependencies:[ \t]*$", text, re.M):
+            text = re.sub(r"^dev_dependencies:[ \t]*\n", "dev_dependencies:\n  flutter_test:\n    sdk: flutter\n", text,
+                          count=1, flags=re.M)
+        else:
+            text = text.rstrip("\n") + "\n\ndev_dependencies:\n  flutter_test:\n    sdk: flutter\n"
+        open(path, "w", encoding="utf-8").write(text)
+        notes.append("added flutter_test for the app's tests")
     in_assets = False
     for line in text.splitlines():
         if re.match(r"^\s+assets:\s*$", line):

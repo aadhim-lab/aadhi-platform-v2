@@ -214,6 +214,16 @@ class GitHub:
     def run_artifacts(self, full_name: str, run_id: int) -> list[dict]:
         return self.get(f"/repos/{full_name}/actions/runs/{run_id}/artifacts", per_page=50).get("artifacts", [])
 
+    def failed_job_logs(self, full_name: str, run_id: int, max_chars: int = 400_000) -> str:
+        """Plain-text logs of the run's failed jobs (GitHub redirects to short-lived storage)."""
+        jobs = self.get(f"/repos/{full_name}/actions/runs/{run_id}/jobs", per_page=50).get("jobs", [])
+        out = []
+        for j in jobs:
+            if j.get("conclusion") == "failure":
+                r = self._req("GET", f"/repos/{full_name}/actions/jobs/{j['id']}/logs", follow_redirects=True)
+                out.append(r.text[-max_chars:])
+        return "\n".join(out)
+
     def download_artifact(self, full_name: str, artifact_id: int, max_bytes: int = 400_000_000) -> bytes:
         """Artifact zip. GitHub redirects to short-lived storage; httpx drops the token on the cross-origin hop."""
         r = self._req("GET", f"/repos/{full_name}/actions/artifacts/{artifact_id}/zip", follow_redirects=True)

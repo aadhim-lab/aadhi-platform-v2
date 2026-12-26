@@ -281,9 +281,50 @@ def watch_job(db: Session, job: BackgroundJob) -> dict:
         stored.append({"artifact_id": art.id, "name": name, "kind": a["name"], "size": len(data)})
     b.artifacts = stored
     if run.get("conclusion") != "success":
+        errors = []
+        try:
+            errors = analyzer_errors(gh.failed_job_logs(repo.full_name, b.run_id), _app_dir(project))
+        except GitHubError:
+            pass
+        if errors:
+            from . import runtime
+
+            sent = runtime.add_build_defects(db, project, errors, b.run_url)
+            b.store = {**b.store, "compile_errors": len(errors)}
+            return _finish(db, project, b, "failed", f"The app does not compile: {len(errors)} error(s) from flutter analyze. "
+                                                     + ("They were sent to the developer who wrote each file."
+                                                        if sent else "Use Fix and re-check to send them for correction."))
         return _finish(db, project, b, "failed", f"The build failed on GitHub ({run.get('conclusion')}). Open the run for "
                                                  "the log.")
     return _finish(db, project, b, "published" if b.purpose == "store" else "succeeded", "")
+
+
+_ANALYZER = re.compile(r"^\s*error\s+\u2022\s+(?P<msg>.+?)\s+\u2022\s+(?P<file>[\w./-]+\.dart):(?P<line>\d+):\d+\s+\u2022\s+(?P<code>\w+)")
+
+
+def _app_dir(project: Project) -> str:
+    paths = storage.read_workspace(project.tenant_id, project.id, max_chars=2_000_000)
+    pubs = sorted((p for p in paths if p.endswith("pubspec.yaml")), key=len)
+    return str(Path(pubs[0]).parent) if pubs else ""
+
+
+def analyzer_errors(log: str, app_dir: str, limit: int = 60) -> list[dict]:
+    """Compile errors from the workflow's flutter analyze output, as workspace paths."""
+    seen, out = set(), []
+    for raw in log.splitlines():
+        line = re.sub(r"^\S+Z\s", "", raw)  # GitHub timestamp prefix
+        m = _ANALYZER.match(line)
+        if not m:
+            continue
+        f = m.group("file") if not app_dir or app_dir == "." else f"{app_dir}/{m.group('file')}"
+        key = (f, m.group("line"), m.group("code"))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append({"file": f, "line": int(m.group("line")), "code": m.group("code"), "message": m.group("msg")[:300]})
+        if len(out) >= limit:
+            break
+    return out
 
 
 def _finish(db: Session, project: Project, b: MobileBuild, status: str, error: str) -> dict:
