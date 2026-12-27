@@ -103,7 +103,40 @@ def pubspec(app_dir: str) -> list[str]:
                 notes.append(f"removed missing asset {asset}")
                 text = text.replace(line + "\n", "")
                 open(path, "w", encoding="utf-8").write(text)
+    notes += self_imports(app_dir, text)
     return notes
+
+
+def self_imports(app_dir: str, pubspec_text: str) -> list[str]:
+    """Imports of the app's own files under another package name (package:kalandurai_mobile/... when the pubspec
+    says name: kalandurai) break the whole build. Point them at the real name when the file exists under lib/."""
+    m = re.search(r"^name:\s*([a-z0-9_]+)", pubspec_text, re.M)
+    lib = os.path.join(app_dir, "lib")
+    if not m or not os.path.isdir(lib):
+        return []
+    name, fixed = m.group(1), 0
+    pat = re.compile(r"(['\"])package:([a-z0-9_]+)/([^'\"]+\.dart)\1")
+    for root, _dirs, files in os.walk(app_dir):
+        if any(part in root for part in ("/build", "/.dart_tool", "/android", "/ios")):
+            continue
+        for fn in files:
+            if not fn.endswith(".dart"):
+                continue
+            fp = os.path.join(root, fn)
+            src = open(fp, encoding="utf-8").read()
+
+            def repl(mm: re.Match) -> str:
+                nonlocal fixed
+                pkg, rel = mm.group(2), mm.group(3)
+                if pkg != name and os.path.isfile(os.path.join(lib, rel)):
+                    fixed += 1
+                    return f"{mm.group(1)}package:{name}/{rel}{mm.group(1)}"
+                return mm.group(0)
+
+            new = pat.sub(repl, src)
+            if new != src:
+                open(fp, "w", encoding="utf-8").write(new)
+    return [f"pointed {fixed} import(s) of the app's own files at package:{name}"] if fixed else []
 
 
 def _short(perm: str) -> str:

@@ -283,3 +283,17 @@ def test_pubspec_setup_adds_flutter_test_when_the_app_has_tests(tmp_path):
     doc = yaml.safe_load((tmp_path / "pubspec.yaml").read_text())
     assert doc["dev_dependencies"] == {"flutter_test": {"sdk": "flutter"}} and doc["flutter"]["uses-material-design"]
     assert setup.pubspec(str(tmp_path)) == []
+
+
+def test_pubspec_setup_repairs_imports_of_the_apps_own_files_under_a_wrong_package_name(tmp_path):
+    (tmp_path / "lib/screens").mkdir(parents=True)
+    (tmp_path / "lib/screens/home.dart").write_text("class Home {}\n")
+    (tmp_path / "lib/main.dart").write_text("import 'package:flutter/material.dart';\n"
+                                            "import 'package:kalandurai_mobile/screens/home.dart';\n"
+                                            "import 'package:livekit_client/livekit_client.dart';\n")
+    (tmp_path / "pubspec.yaml").write_text("name: kalandurai\nenvironment:\n  sdk: '>=3.3.0 <4.0.0'\n")
+    assert setup.pubspec(str(tmp_path)) == ["pointed 1 import(s) of the app's own files at package:kalandurai"]
+    src = (tmp_path / "lib/main.dart").read_text()
+    assert "package:kalandurai/screens/home.dart" in src
+    assert "package:flutter/material.dart" in src and "package:livekit_client/livekit_client.dart" in src
+    assert setup.pubspec(str(tmp_path)) == []
