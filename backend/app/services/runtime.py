@@ -7,8 +7,10 @@ workspace, records costs/messages/artifacts and drives the build-review-correct 
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import datetime, timezone
+from pathlib import PurePosixPath
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -60,6 +62,33 @@ def _criteria(db: Session, project: Project) -> list[ProjectAcceptanceCriterion]
                            .order_by(ProjectAcceptanceCriterion.code)))
 
 
+_IMPORT = re.compile(r"""(?:import|export|part)\s+['"]([^'"]+)['"]|require\(\s*['"]([^'"]+)['"]\s*\)|from\s+['"]([^'"]+)['"]""")
+
+
+def imported_files(files: dict[str, str], paths: set[str]) -> set[str]:
+    """Workspace files that the given files import: relative imports, and Dart package:<own name>/ imports."""
+    out: set[str] = set()
+    pubs = {str(PurePosixPath(p).parent): files[p] for p in files if p.endswith("pubspec.yaml")}
+    for path in paths:
+        src = files.get(path)
+        if not src:
+            continue
+        base = PurePosixPath(path).parent
+        for m in _IMPORT.finditer(src):
+            ref = next(g for g in m.groups() if g)
+            cands = []
+            if ref.startswith("package:"):
+                pkg, _, rel = ref[len("package:"):].partition("/")
+                for app_dir, text in pubs.items():
+                    if re.search(rf"^name:\s*{re.escape(pkg)}\s*$", text, re.M):
+                        cands.append(str(PurePosixPath(app_dir) / "lib" / rel))
+            elif ref.startswith("."):
+                p = os.path.normpath(str(base / ref)).replace(os.sep, "/")
+                cands += [p, p + ".js", p + ".ts", p + ".jsx", p + ".tsx", p + "/index.js"]
+            out.update(c.lstrip("./") for c in cands if c.lstrip("./") in files or c in files)
+    return out
+
+
 def build_context(db: Session, project: Project, task: Task, include_files: bool, file_budget: int = 150_000,
                   focus: tuple[str, ...] = (), exclude: frozenset[str] = frozenset()) -> str:
     a = project.analysis or {}
@@ -90,8 +119,10 @@ def build_context(db: Session, project: Project, task: Task, include_files: bool
         if focus:  # files in the same part of the repository first (e.g. mobile/ for the mobile app)
             files = dict(sorted(files.items(), key=lambda kv: (not kv[0].startswith(focus), kv[0])))
         flagged = {str(d.get("file") or "").lstrip("./") for d in task.input_context.get("defects", [])} - {""}
-        if flagged:  # correction steps see the files the reviewer flagged first
-            files = dict(sorted(files.items(), key=lambda kv: (kv[0].lstrip("./") not in flagged, kv[0])))
+        if flagged:  # correction steps see the flagged files first, then the files they import (their APIs)
+            related = imported_files(files, flagged) - flagged
+            files = dict(sorted(files.items(), key=lambda kv: (kv[0].lstrip("./") not in flagged,
+                                                                kv[0].lstrip("./") not in related, kv[0])))
         for path, content in files.items():
             if used + len(content) > file_budget:
                 parts.append(f"(workspace truncated; {len(files)} files total)")

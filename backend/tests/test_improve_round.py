@@ -126,3 +126,17 @@ def test_real_build_compile_errors_become_fixes_for_the_mobile_developer(client)
             ("mobile_development", "mobile/lib/screens/meeting_room_screen.dart")]
         qa = db.scalars(select(Task).where(Task.project_id == pid, Task.key == "T-QA")).one()
         assert qa.status == "pending"
+
+
+def test_fix_steps_see_the_files_that_the_flagged_file_imports():
+    from app.services.runtime import imported_files
+
+    files = {"mobile/pubspec.yaml": "name: kalandurai\n",
+             "mobile/lib/screens/create.dart": "import 'package:kalandurai/services/meeting_service.dart';\n"
+                                               "import '../utils/validators.dart';\nimport 'package:flutter/material.dart';\n",
+             "mobile/lib/services/meeting_service.dart": "class MeetingService {}\n",
+             "mobile/lib/utils/validators.dart": "class Validators {}\n",
+             "src/a.js": "const b = require('./b');\nimport c from '../lib/c';\n", "src/b.js": "", "lib/c.js": ""}
+    assert imported_files(files, {"mobile/lib/screens/create.dart"}) == {
+        "mobile/lib/services/meeting_service.dart", "mobile/lib/utils/validators.dart"}
+    assert imported_files(files, {"src/a.js"}) == {"src/b.js", "lib/c.js"}
