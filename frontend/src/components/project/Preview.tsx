@@ -51,7 +51,7 @@ export default function Preview({ project }: { project: any }) {
             <a className="btn blue sm" href={pv.url} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} /> Open preview</a>
             <input className="in mono xs" readOnly value={pv.url} onFocus={(e) => e.currentTarget.select()} style={{ flex: 1 }} />
           </div>)}
-        {pv.status === "failed" && <Alert kind="err">{pv.error || "The preview stopped."} Use the log below, or press Fix and re-check to send the problem back to the build.</Alert>}
+        {pv.status === "failed" && <Alert kind="err">{pv.error || "The preview stopped."} The log below shows what went wrong in the generated code.</Alert>}
         {pv.plan && (pv.plan.frontend || pv.plan.backend) && (
           <div className="xs muted" style={{ marginTop: 6 }}>
             {pv.plan.frontend && <>Web: {pv.plan.frontend.dir} ({pv.plan.frontend.kind}) · </>}
