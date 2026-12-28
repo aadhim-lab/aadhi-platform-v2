@@ -609,3 +609,18 @@ class MobileBuild(ProjectScoped, Base):
     error: Mapped[str] = mapped_column(Text, default="")
     approval_id: Mapped[str | None] = mapped_column(String(32), nullable=True)
     requested_by: Mapped[str | None] = mapped_column(String(32), nullable=True)
+
+
+class AppPreview(ProjectScoped, Base):
+    """A temporary running copy of the generated app, for trying it before anything is pushed to GitHub."""
+
+    __tablename__ = "app_previews"
+    key: Mapped[str] = mapped_column(String(32), unique=True)  # secret part of the preview link
+    status: Mapped[str] = mapped_column(String(20), default="queued")  # queued|building|starting|running|failed|stopped
+    step: Mapped[str] = mapped_column(String(200), default="")
+    plan: Mapped[dict] = mapped_column(JSON, default=dict)
+    error: Mapped[str] = mapped_column(Text, default="")
+    build_log: Mapped[str] = mapped_column(Text, default="")
+    app_log: Mapped[str] = mapped_column(Text, default="")
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    requested_by: Mapped[str | None] = mapped_column(String(32), nullable=True)

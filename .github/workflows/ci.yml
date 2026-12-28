@@ -65,6 +65,9 @@ jobs:
           - { name: api, context: backend, file: backend/Dockerfile }
           - { name: worker, context: backend, file: backend/Dockerfile.worker }
           - { name: web, context: frontend, file: frontend/Dockerfile }
+          - { name: preview-runner, context: preview/runner, file: preview/runner/Dockerfile }
+          - { name: preview-gateway, context: preview/gateway, file: preview/gateway/Dockerfile }
+          - { name: preview-base, context: preview/base, file: preview/base/Dockerfile }
     steps:
       - uses: actions/checkout@v4
       - uses: docker/setup-buildx-action@v3

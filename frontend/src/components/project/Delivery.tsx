@@ -5,6 +5,7 @@ import { useAuth } from "@/components/AuthContext";
 import { Alert, Card, Empty, ErrorBox, Field, Loading, Status } from "@/components/ui";
 import { api, fmtDate, useApi } from "@/lib/api";
 import Mobile from "./Mobile";
+import Preview from "./Preview";
 import { Gates } from "./QA";
 
 export default function Delivery({ project }: { project: any }) {
@@ -22,6 +23,7 @@ export default function Delivery({ project }: { project: any }) {
   return (
     <div className="col" style={{ gap: 16 }}>
       <ErrorBox error={err} />
+      <Preview project={project} />
       <div className="grid" style={{ gridTemplateColumns: "minmax(0,1.2fr) minmax(0,1fr)" }}>
         <Card title="Handover package" icon={<Package size={16} />}>
           {!latest ? <Empty>The release package is assembled by the final release-gate task.</Empty> : <>

@@ -115,3 +115,28 @@ Measured on this host (8 vCPU, no GPU): qwen3-coder 30B decodes ~6 tokens/s with
 - `ASF_LOCAL_MODEL_ROLES` (default `code,review,general`) lists the roles that try the local model first. Removing `code` (for example `review,general`) sends long code generation to the cloud chain first and keeps the local model as fallback; trial organisations, which never use the paid keys, still run on the local model.
 
 The limit lifts automatically once usage stays low for a while; hPanel's "Remove limitations" works once every 7 days. Sustained all-local generation needs a GPU host (set `ASF_LOCAL_MODEL_URL` to it).
+
+## App previews (`asf-preview` project)
+
+Users press **Preview** on a project's Delivery tab to run the generated app at a temporary link before anything is
+pushed to GitHub. The platform works out how to run the app (front end, server, start command, database), packs the
+workspace and sends it to the preview runner.
+
+- Docker project **`asf-preview`** on vps5, compose file `deploy/docker-compose.preview.yml`, joined to `asf-net`.
+  - `asf-preview-runner` builds and runs previews. It holds the Docker socket, is reachable only on `asf-net`, and acts
+    only on requests the platform signed (it checks each new signature with `POST /api/v1/previews/verify`).
+  - `asf-preview-gateway` (nginx) serves `https://preview.intelliaadhi.io` through Traefik. A link
+    `/__open/<key>` sets a cookie that selects the preview.
+- DNS: `preview.intelliaadhi.io` A record → 72.61.64.66.
+- Each preview: a build container (internet on, 2 GB / 1.5 CPU, 15 min limit), then the app (768 MB / 1 CPU) and any
+  throwaway database (PostgreSQL, MySQL, MongoDB or Redis, kept in memory) on their own internal network with **no
+  internet access**. At most `ASF_PREVIEW_MAX_ACTIVE` (2) previews run at once; one per project. Everything is removed
+  after 24 hours or when stopped.
+- Platform settings: `ASF_PREVIEW_RUNNER_URL` (default `http://asf-preview-runner:8090`; empty turns previews off),
+  `ASF_PREVIEW_PUBLIC_URL` (default `https://preview.intelliaadhi.io`), optional shared `ASF_PREVIEW_RUNNER_TOKEN`
+  (set the same value on the runner to use a token instead of signatures).
+- Inspect: `docker ps --filter label=asf.preview`. Remove everything: `docker compose -p asf-preview down`, then
+  `docker rm -f $(docker ps -aq --filter label=asf.preview)`, `docker network prune -f --filter label=asf.preview` and
+  `docker volume prune -f --filter label=asf.preview`.
+- Move to another server: run the same compose there with an `asf-net`-reachable `ASF_PLATFORM_URL`, point the
+  `preview` DNS record at it and set `ASF_PREVIEW_RUNNER_URL` on the platform.

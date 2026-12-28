@@ -45,3 +45,14 @@
 ## Reporting
 
 Report vulnerabilities privately to the repository owner; do not open public issues.
+
+## App previews
+
+Generated code is untrusted. Previews run it in containers with all Linux capabilities dropped, `no-new-privileges`,
+memory, CPU and process limits, no host folders, and no platform secrets (every secret-looking setting gets a fresh
+random value). While running, the app and its database sit on an internal Docker network with no route to the
+internet, to the platform's `asf-net` network or to other previews; only the preview gateway is attached to it. The
+build step has internet access (to download packages) for at most 15 minutes. The runner, which controls Docker, is not
+exposed publicly and acts only on requests carrying the platform's HMAC signature for a live preview. All previews share
+the origin `preview.intelliaadhi.io`, separate from the platform's own host, so they never receive platform cookies;
+anyone with a preview link can open that preview until it expires.

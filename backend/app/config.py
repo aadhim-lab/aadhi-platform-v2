@@ -32,6 +32,13 @@ class Settings(BaseSettings):
     # for every organisation. When false, only platform-managed (non-trial) organisations may do so.
     allow_private_targets: bool = False
 
+    # App previews: the platform sends the workspace to a preview runner, which runs it in capped containers and
+    # serves it at preview_public_url. Empty runner URL turns previews off.
+    preview_runner_url: str = "http://asf-preview-runner:8090"
+    preview_runner_token: str = ""  # optional; without it each request carries a per-preview signature
+    preview_public_url: str = "https://preview.intelliaadhi.io"
+    preview_max_bundle_mb: int = 60
+
     # Outbound email (verification, password reset). Any SMTP provider works.
     smtp_host: str = ""
     smtp_port: int = 587

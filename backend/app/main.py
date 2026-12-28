@@ -20,6 +20,7 @@ from .routers import (
     execution,
     integrations,
     mobile,
+    previews,
     projects,
 )
 
@@ -42,7 +43,7 @@ if settings.cors_origins:
 
 API = "/api/v1"
 for r in (auth.router, projects.router, execution.router, approvals.router, integrations.router, admin.router,
-          dashboard.router, mobile.router):
+          dashboard.router, mobile.router, previews.router):
     app.include_router(r, prefix=API)
 
 

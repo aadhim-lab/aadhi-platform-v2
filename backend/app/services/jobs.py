@@ -30,7 +30,7 @@ from ..models import (
 )
 from ..netguard import UnsafeTarget, check_url, host_is_public, private_targets_allowed
 from ..security import decrypt_secret
-from . import mobile, storage
+from . import mobile, preview, storage
 from .github import GitHub, GitHubError
 
 log = logging.getLogger("asf.jobs")
@@ -294,7 +294,7 @@ def model_check(db: Session, job: BackgroundJob) -> dict:
 
 HANDLERS = {"capture": capture, "publish": publish, "health_check": health_check, "analyse": analyse_job,
             "mobile_build": mobile.build_job, "mobile_watch": mobile.watch_job,
-            "model_check": model_check}
+            "model_check": model_check, "preview_start": preview.start_job, "preview_watch": preview.watch_job}
 
 
 def _friendly_error(e: Exception) -> str:
@@ -336,5 +336,7 @@ def run(db: Session, job: BackgroundJob) -> None:
         job.run_after = datetime.now(timezone.utc) + timedelta(seconds=30 * job.attempts)
     if job.status == "failed" and job.kind in ("mobile_build", "mobile_watch"):
         mobile.job_gave_up(db, job)  # never leave the build "queued" forever, which would block the next one
+    if job.status == "failed" and job.kind in ("preview_start", "preview_watch"):
+        preview.gave_up(db, job)
     job.lease_until = None
     db.commit()
