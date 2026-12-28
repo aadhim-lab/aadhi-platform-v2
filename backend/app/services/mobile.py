@@ -256,7 +256,9 @@ def watch_job(db: Session, job: BackgroundJob) -> dict:
     repo, gh = _repo(db, project)
     started = datetime.fromisoformat(b.store.get("started_at"))
     overdue = datetime.now(timezone.utc) - started > MAX_WATCH
-    runs = gh.runs_for_tag(repo.full_name, b.store["tag"])
+    # Only the platform's own build workflow counts: other workflows in the customer's repo (a server image,
+    # tests) can also run on the build tag and must not be mistaken for the app build.
+    runs = [r for r in gh.runs_for_tag(repo.full_name, b.store["tag"]) if r.get("path") == WORKFLOW_PATH]
     if not runs:
         if datetime.now(timezone.utc) - started > timedelta(minutes=20):
             return _finish(db, project, b, "failed", "GitHub did not start the build. Check that Actions is enabled "

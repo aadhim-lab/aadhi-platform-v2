@@ -40,7 +40,7 @@ class Repo:
 
     def finish_run(self, tag: str, conclusion: str = "success", artifacts: dict[str, bytes] | None = None):
         """Simulate the workflow finishing for a tag; artifacts maps artifact name -> zip bytes."""
-        run = next(r for r in self.runs if r["head_branch"] == tag)
+        run = next(r for r in self.runs if r["head_branch"] == tag and r["path"] == ".github/workflows/asf-mobile.yml")
         run.update(status="completed", conclusion=conclusion)
         for i, (name, data) in enumerate((artifacts or {}).items()):
             aid = run["id"] * 10 + i
@@ -159,8 +159,13 @@ class Handler(BaseHTTPRequestHandler):
             if tag in r.tags:
                 return self._send(422, {"message": "Reference already exists"})
             r.tags[tag] = body["sha"]
+            # Like a real repo, another workflow (here a finished server-image build with no app artifacts) also
+            # runs on the tag push and is listed first; the platform must pick its own workflow's run.
+            r.runs.insert(0, {"id": 1000 + len(r.runs), "head_branch": tag, "head_sha": body["sha"], "event": "push",
+                              "path": ".github/workflows/server-image.yml", "status": "completed",
+                              "conclusion": "success", "html_url": f"https://github.com/{full}/actions/runs/other"})
             r.runs.append({"id": 1000 + len(r.runs), "head_branch": tag, "head_sha": body["sha"], "event": "push",
-                           "status": "in_progress", "conclusion": None,
+                           "path": ".github/workflows/asf-mobile.yml", "status": "in_progress", "conclusion": None,
                            "html_url": f"https://github.com/{full}/actions/runs/{1000 + len(r.runs)}"})
             return self._send(201, {"ref": body["ref"]})
         if path == f"/repos/{full}/actions/variables":
