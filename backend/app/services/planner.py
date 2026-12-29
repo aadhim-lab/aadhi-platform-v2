@@ -92,7 +92,15 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
                 "Migration files and data access layer", deps=["T-ARCH"])
             build_keys.append("T-DB")
         add("T-API", "Backend services & APIs", "develop", "backend_development", MILESTONES[2],
-            "Implement domain services, authentication/authorisation and versioned REST APIs with validation.",
+            "Implement domain services, authentication/authorisation and versioned REST APIs with validation, as ONE "
+            "runnable server under server/: server/package.json (Node 20, Express, every package the code requires "
+            "listed in dependencies, and a \"start\" script that runs the entry file) or server/requirements.txt "
+            "with a FastAPI app, a /health route, configuration only from environment variables (PORT, DATABASE_URL, "
+            "JWT_SECRET; documented in server/.env.example), and every file you import actually written. Put each "
+            "route the clients call under /api (for example POST /api/auth/register, POST /api/auth/login, GET "
+            "/api/<items>) and keep the OpenAPI contract identical to the routes. Sign-up accepts email, password and "
+            "name fields by name, validates email with a simple pattern such as ^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$, "
+            "and hashes passwords. Never seed or return sample people or records; an empty list is the honest answer.",
             "Backend source code and OpenAPI contract", deps=[k for k in ("T-ARCH", "T-DB") if k in {s.key for s in specs}])
         build_keys.append("T-API")
         if "frontend_development" in caps or "ui_ux_design" in caps:
@@ -116,7 +124,8 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
             add("T-MOB", "Mobile application", "develop", "mobile_development", MILESTONES[2],
                 "Implement the mobile app in Flutter (Dart, null-safe, Material 3) for Android and iPhone under mobile/: "
                 "mobile/pubspec.yaml (name in snake_case, current stable packages), mobile/lib/ (screens, state, an "
-                "API client that reads the backend URL from String.fromEnvironment('API_BASE_URL'), secure token "
+                "API client that reads the backend URL from `const String.fromEnvironment('API_BASE_URL')` (it must be "
+                "const, or release builds lose it) and calls exactly the server's /api routes, secure token "
                 "storage, offline-friendly error states) and mobile/test/ widget and unit tests. Use image_picker for "
                 "camera capture and compress photos before upload. Do not write the android/ or ios/ folders: the "
                 "platform's build adds them; instead declare any extra Android permissions, services, receivers or "
@@ -130,8 +139,12 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
                 "requirement needs it, a NotificationListenerService the user switches on themselves after a "
                 "prominent in-app disclosure, processing message text for the stated purpose only. Schedule reminders "
                 "with flutter_local_notifications using inexact alarms unless exact timing is essential, and ask for "
-                "POST_NOTIFICATIONS at the moment it is needed. Never put secrets in the app; it only talks to the "
-                "backend.",
+                "POST_NOTIFICATIONS at the moment it is needed. Call service methods with named arguments (for "
+                "example signup(email: ..., password: ..., firstName: ...)) so values can never be swapped. Show only "
+                "data loaded from the server (an empty state when there is none), never sample meetings or people. "
+                "For Android screen sharing add flutter_background and, before starting the share, call "
+                "Helper.requestCapturePermission() and FlutterBackground.enableBackgroundExecution() (the platform "
+                "adds the media-projection service). Never put secrets in the app; it only talks to the backend.",
                 "Flutter mobile app source code",
                 deps=[k for k in ("T-UX", "T-API") if k in {s.key for s in specs}])
             build_keys.append("T-MOB")

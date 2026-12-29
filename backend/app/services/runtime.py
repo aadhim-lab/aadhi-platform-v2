@@ -36,7 +36,7 @@ from ..models import (
     UsageRecord,
 )
 from ..security import decrypt_secret
-from . import connections, gates, orchestrator, scanners, storage
+from . import connections, gates, integrity, orchestrator, run_check, scanners, storage
 from .github import GitHub, GitHubError
 from .model_gateway import ModelError, ModelUnavailable, complete_json
 
@@ -587,6 +587,25 @@ def h_qa(db: Session, project: Project, task: Task) -> dict:
         task.input_context = {**task.input_context, "tests_written": True, "criteria_map": criteria_map}
     files = storage.read_workspace(project.tenant_id, project.id)
     report = scanners.static_checks(files, get_settings().sandbox_timeout_seconds)
+    # App integrity: the server can start, the app's calls match its routes, sign-up arguments line up, release
+    # builds get the real server address, and no sample data or broken email checks ship. Each finding fails QA.
+    findings = integrity.run(files)
+    report["integrity"] = findings
+    for f in findings:
+        if f["severity"] in ("critical", "high"):
+            report["results"].append({"file": f["file"], "status": "failed", "check": f["check"],
+                                      "detail": f"[{f['check']}] line {f['line']}: {f['message']}"})
+            report["failed"] += 1
+    if report["failed"] == 0 and get_settings().run_check_enabled:
+        # Only code that passes the checks above is worth starting. A server that cannot install, start, sign up
+        # or sign in fails QA here with the end of its log.
+        rc = run_check.run(project, files)
+        report["run_check"] = {k: v for k, v in rc.items() if k != "findings"}
+        log(db, task, f"Run check: {rc['status'].replace('_', ' ')}. {rc['detail']}"[:900],
+            "warn" if rc["status"] == "failed" else "info", "output")
+        for f in rc["findings"]:
+            report["results"].append({"file": f["file"], "status": "failed", "check": "runs", "detail": f["message"]})
+            report["failed"] += 1
     suite = db.scalars(select(TestSuite).where(TestSuite.project_id == project.id, TestSuite.kind == "static")).first()
     if not suite:
         suite = TestSuite(tenant_id=project.tenant_id, project_id=project.id, name="Static validation", kind="static")
@@ -607,11 +626,20 @@ def h_qa(db: Session, project: Project, task: Task) -> dict:
     if report["failed"]:
         defects = []
         for r in [x for x in report["results"] if x["status"] == "failed"][:30]:
-            d = Defect(tenant_id=project.tenant_id, project_id=project.id, title=f"Check failed: {r['file']}",
+            label = {"server_files": "Server cannot start", "server_packages": "Server cannot install",
+                     "api_contract": "App and server do not match", "argument_order": "Values passed in the wrong order",
+                     "compile_time_env": "Release build loses its settings", "localhost": "App points at localhost",
+                     "sample_data": "Sample data shown as real", "email_pattern": "Email check rejects real addresses",
+                     "screen_share": "Screen share will close the app",
+                     "runs": "Server does not run"}.get(r.get("check", ""), "Check failed")
+            d = Defect(tenant_id=project.tenant_id, project_id=project.id, title=f"{label}: {r['file']}"[:300],
                        description=r["detail"], severity="high", release_blocking=True, source_task_id=task.id)
             db.add(d)
             db.flush()
             defects.append({"severity": "high", "file": r["file"], "message": r["detail"], "defect_id": d.id})
+        if len(defects) < report["failed"]:
+            log(db, task, f"{report['failed'] - len(defects)} more finding(s) not listed; they come back on the next check",
+                "warn", "output")
         if _correction(db, project, task, defects, "QA"):
             return {"_requeue": True}
     return {"summary": f"{plan[:1500]}\nStatic validation: {report['passed']} passed, {report['failed']} failed.",

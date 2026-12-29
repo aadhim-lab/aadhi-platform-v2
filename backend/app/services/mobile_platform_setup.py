@@ -40,7 +40,11 @@ PACKAGE_PERMISSIONS = {
         "POST_NOTIFICATIONS", "RECEIVE_BOOT_COMPLETED", "VIBRATE"],
     ("geolocator", "location"): ["ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"],
     ("speech_to_text", "record"): ["RECORD_AUDIO"],
+    ("flutter_background",): ["FOREGROUND_SERVICE", "POST_NOTIFICATIONS"],
 }
+CALL_PACKAGES = {"livekit_client", "flutter_webrtc", "agora_rtc_engine", "jitsi_meet_flutter_sdk"}
+# Android 10+ closes an app that captures the screen without a running media-projection foreground service.
+SCREEN_SHARE_SERVICE = "de.julianassmann.flutter_background.IsolateHolderService"
 # Google Play: only default SMS / phone / assistant handlers (or approved exceptions) may request these.
 RESTRICTED = {"READ_SMS", "RECEIVE_SMS", "SEND_SMS", "RECEIVE_MMS", "RECEIVE_WAP_PUSH", "READ_CALL_LOG",
               "WRITE_CALL_LOG", "PROCESS_OUTGOING_CALLS", "READ_ICC_SMS", "QUERY_ALL_PACKAGES",
@@ -189,6 +193,10 @@ def android(app_dir: str, allow_restricted: bool = False) -> list[str]:
     for el in extra_perms:
         add_permission(el)
 
+    screen_share = "flutter_background" in deps and bool(deps & CALL_PACKAGES)
+    if screen_share:
+        add_permission(ET.Element("uses-permission", {NAME: P + "FOREGROUND_SERVICE_MEDIA_PROJECTION"}))
+
     if extra is not None:
         for section in extra:
             if section.tag == "application":
@@ -206,6 +214,14 @@ def android(app_dir: str, allow_restricted: bool = False) -> list[str]:
                     if _canon(child) not in present:
                         main.append(child)
                         notes.append(f"added <{child.tag}> to MainActivity")
+    if screen_share:
+        svc = next((c for c in app.findall("service") if c.get(NAME) == SCREEN_SHARE_SERVICE), None)
+        if svc is None:
+            svc = ET.SubElement(app, "service", {NAME: SCREEN_SHARE_SERVICE, f"{{{ANDROID}}}exported": "false"})
+            notes.append("added the screen-share foreground service")
+        if "mediaProjection" not in (svc.get(f"{{{ANDROID}}}foregroundServiceType") or ""):
+            svc.set(f"{{{ANDROID}}}foregroundServiceType", "mediaProjection")
+            notes.append("set the screen-share service type to mediaProjection")
     ET.indent(tree, space="    ")
     tree.write(path, encoding="utf-8", xml_declaration=False)
     return notes

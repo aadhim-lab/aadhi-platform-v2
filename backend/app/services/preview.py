@@ -80,8 +80,12 @@ def public(p: AppPreview) -> dict:
 
 
 def latest(db: Session, project_id: str) -> AppPreview | None:
-    return db.scalars(select(AppPreview).where(AppPreview.project_id == project_id)
-                      .order_by(AppPreview.created_at.desc())).first()
+    """The newest preview a person asked for (QA's run checks are not shown as the project's preview)."""
+    for p in db.scalars(select(AppPreview).where(AppPreview.project_id == project_id)
+                        .order_by(AppPreview.created_at.desc()).limit(20)):
+        if (p.plan or {}).get("purpose") != "run_check":
+            return p
+    return None
 
 
 def _client(key: str) -> httpx.Client:

@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     preview_runner_token: str = ""  # optional; without it each request carries a per-preview signature
     preview_public_url: str = "https://preview.intelliaadhi.io"
     preview_max_bundle_mb: int = 60
+    # QA starts the generated server in the preview sandbox and signs up a test user; this long at most.
+    run_check_enabled: bool = True
+    run_check_timeout_seconds: int = 900
     # Where "Request a quote" messages are emailed, in addition to the platform team's in-app notifications.
     # Comma-separated. Empty: only platform owners and super administrators are emailed.
     quote_inbox: str = "admin@intelliaadhi.io"
