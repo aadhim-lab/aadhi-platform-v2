@@ -3,7 +3,7 @@ import { Plus } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { useAuth } from "@/components/AuthContext";
+import { useAuth, useShowPrices } from "@/components/AuthContext";
 import { Empty, ErrorBox, Loading, Progress, Status } from "@/components/ui";
 import { ago, label, usd, useApi } from "@/lib/api";
 
@@ -11,6 +11,7 @@ const STATUSES = ["", "draft", "analysed", "planned", "approved", "running", "pa
 
 function List() {
   const { can } = useAuth();
+  const showPrices = useShowPrices();
   const params = useSearchParams();
   const [status, setStatus] = useState("");
   const q = params.get("q") || "";
@@ -30,7 +31,7 @@ function List() {
       {loading && !data ? <Loading /> : !data?.length ? <Empty>No projects yet.</Empty> : (
         <div className="card" style={{ padding: 0, overflowX: "auto" }}>
           <table className="table">
-            <thead><tr><th>Project</th><th>Type</th><th>Status</th><th style={{ width: 180 }}>Progress</th><th>Completeness</th><th>Spend / budget</th><th>Updated</th></tr></thead>
+            <thead><tr><th>Project</th><th>Type</th><th>Status</th><th style={{ width: 180 }}>Progress</th><th>Completeness</th>{showPrices && <th>Spend / budget</th>}<th>Updated</th></tr></thead>
             <tbody>
               {data.map((p) => (
                 <tr key={p.id}>
@@ -40,7 +41,7 @@ function List() {
                   <td><Status s={p.status} />{p.pending_approvals > 0 && <div className="xs warn" style={{ marginTop: 4 }}>{p.pending_approvals} approval(s)</div>}</td>
                   <td><Progress value={p.progress} /><div className="xs faint" style={{ marginTop: 3 }}>{p.progress}%</div></td>
                   <td className="small">{p.status === "draft" ? "—" : `${Math.round(p.completeness)}%`}</td>
-                  <td className="small">{usd(p.spent_usd)} / {usd(p.budget_usd)}</td>
+                  {showPrices && <td className="small">{usd(p.spent_usd)} / {usd(p.budget_usd)}</td>}
                   <td className="small muted">{ago(p.updated_at)}</td>
                 </tr>
               ))}

@@ -1,12 +1,13 @@
 "use client";
 import { FileText, GitFork, RotateCcw, Send } from "lucide-react";
 import { useState } from "react";
-import { useAuth } from "@/components/AuthContext";
+import { useAuth, useShowPrices } from "@/components/AuthContext";
 import { Card, Empty, ErrorBox, Loading, Modal, Status } from "@/components/ui";
 import { api, fmtDate, label, usd, useApi } from "@/lib/api";
 
 export function TaskModal({ projectId, taskId, onClose }: { projectId: string; taskId: string; onClose: () => void }) {
   const { can } = useAuth();
+  const showPrices = useShowPrices();
   const { data, reload } = useApi<any>(`/projects/${projectId}/tasks/${taskId}`, 4000);
   const [msg, setMsg] = useState("");
   const [err, setErr] = useState<string | null>(null);
@@ -20,7 +21,7 @@ export function TaskModal({ projectId, taskId, onClose }: { projectId: string; t
     <Modal title={<span className="row"><span className="chip mono">{data.key}</span>{data.title}</span>} onClose={onClose} wide>
       <div className="row" style={{ flexWrap: "wrap", marginBottom: 12 }}>
         <Status s={data.status} /><span className="chip">{label(data.kind)}</span><span className="chip">{label(data.capability)}</span>
-        <span className="small muted">Attempts {data.attempts}/{data.max_attempts} · Cost {usd(data.cost_usd)} · Budget {usd(data.budget_usd)}</span>
+        <span className="small muted">Attempts {data.attempts}/{data.max_attempts}{showPrices && <> · Cost {usd(data.cost_usd)} · Budget {usd(data.budget_usd)}</>}</span>
         <span className="spacer" />
         {data.status === "blocked" && can("workflow.run") && <button className="btn sm" onClick={() => act("retry")}><RotateCcw size={14} /> Retry</button>}
       </div>

@@ -1,12 +1,13 @@
 "use client";
 import Link from "next/link";
 import { useState } from "react";
-import { useAuth } from "@/components/AuthContext";
+import { useAuth, useShowPrices } from "@/components/AuthContext";
 import { Empty, ErrorBox, Loading, Status } from "@/components/ui";
 import { api, ago, label, usd, useApi } from "@/lib/api";
 
 export default function ApprovalsList({ projectId, onChange }: { projectId?: string; onChange?: () => void }) {
   const { can } = useAuth();
+  const showPrices = useShowPrices();
   const [filter, setFilter] = useState("pending");
   const q = new URLSearchParams({ ...(filter ? { status: filter } : {}), ...(projectId ? { project_id: projectId } : {}) }).toString();
   const { data, reload } = useApi<any[]>(`/approvals?${q}`, 15000);
@@ -29,9 +30,9 @@ export default function ApprovalsList({ projectId, onChange }: { projectId?: str
           </div>
           {!projectId && a.project_name && <Link href={`/projects/${a.project_id}`} className="small gold">{a.project_name}</Link>}
           <p className="small" style={{ marginTop: 8, lineHeight: 1.55 }}>{a.summary}</p>
-          {a.payload?.estimate && <div className="small muted" style={{ marginTop: 6 }}>Estimated cost {usd(a.payload.estimate.cost_range_usd[0])} – {usd(a.payload.estimate.cost_range_usd[1])} · {a.payload.estimate.tasks} tasks</div>}
+          {a.payload?.estimate && <div className="small muted" style={{ marginTop: 6 }}>{showPrices && <>Estimated cost {usd(a.payload.estimate.cost_range_usd[0])} – {usd(a.payload.estimate.cost_range_usd[1])} · </>}{a.payload.estimate.tasks} tasks</div>}
           {!!a.payload?.assumptions?.length && <ul className="clean small" style={{ marginTop: 8 }}>{a.payload.assumptions.map((x: any, i: number) => <li key={i}>[{x.risk}] {x.text}</li>)}</ul>}
-          {a.payload?.proposed_budget && <div className="small" style={{ marginTop: 6 }}>Proposed budget: <b>{usd(a.payload.proposed_budget)}</b> (current {usd(a.payload.current_budget)})</div>}
+          {a.payload?.proposed_budget && <div className="small" style={{ marginTop: 6 }}>{showPrices ? <>Proposed budget: <b>{usd(a.payload.proposed_budget)}</b> (current {usd(a.payload.current_budget)})</> : "This project needs more budget to continue. Contact us for a quote."}</div>}
           {a.comment && <div className="xs muted" style={{ marginTop: 6 }}>Comment: {a.comment}</div>}
           {a.status === "pending" && can("approvals.decide") && (
             <div className="row" style={{ marginTop: 12 }}>

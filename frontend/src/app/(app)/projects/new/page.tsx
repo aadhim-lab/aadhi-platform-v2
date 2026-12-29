@@ -3,6 +3,7 @@ import { FileUp, GitBranch, Link2, Sparkles, Trash2, Wand2 } from "lucide-react"
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { FormEvent, useRef, useState } from "react";
+import { useShowPrices } from "@/components/AuthContext";
 import { Alert, Card, ErrorBox, Field, Spinner } from "@/components/ui";
 import { api, useApi } from "@/lib/api";
 
@@ -22,6 +23,7 @@ export default function NewRequirement() {
   const [urls, setUrls] = useState<string[]>([]);
   const [url, setUrl] = useState("");
   const [repo, setRepo] = useState("");
+  const showPrices = useShowPrices();
   const [budget, setBudget] = useState(50);
   const [files, setFiles] = useState<File[]>([]);
   const [over, setOver] = useState(false);
@@ -99,11 +101,11 @@ export default function NewRequirement() {
             </Field>
             {!repos.data?.repositories?.length && <p className="small muted" style={{ marginTop: 8 }}>No repositories connected. <Link className="gold" href="/integrations">Connect GitHub</Link>.</p>}
           </Card>
-          <Card title="Budget">
+          {showPrices && <Card title="Budget">
             <Field label="Project spending cap (USD)" hint="Execution pauses and asks for approval when the cap is reached.">
               <input className="in" type="number" min={1} max={100000} value={budget} onChange={(e) => setBudget(Number(e.target.value))} />
             </Field>
-          </Card>
+          </Card>}
           <Alert kind="info">Nothing is built, pushed or deployed until you approve the scope. Production deployment always needs a separate approval.</Alert>
           <ErrorBox error={err} />
           <button className="btn primary" type="submit" disabled={!!busy || name.length < 2 || (req.trim().length < 20 && !files.length)}>

@@ -22,6 +22,7 @@ from .routers import (
     mobile,
     previews,
     projects,
+    quotes,
 )
 
 configure_logging()
@@ -43,7 +44,7 @@ if settings.cors_origins:
 
 API = "/api/v1"
 for r in (auth.router, projects.router, execution.router, approvals.router, integrations.router, admin.router,
-          dashboard.router, mobile.router, previews.router):
+          dashboard.router, mobile.router, previews.router, quotes.router):
     app.include_router(r, prefix=API)
 
 

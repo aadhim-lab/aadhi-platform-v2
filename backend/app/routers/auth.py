@@ -30,6 +30,7 @@ from ..security import (
     verify_password,
 )
 from ..seed import ensure_policies, slugify
+from .quotes import show_prices
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 LOCK_AFTER = 5
@@ -72,6 +73,7 @@ def user_payload(u: User, db: Session) -> dict:
     return to_dict(u, extra={
         "permissions": sorted(role_permissions(u.role)),
         "role_name": ROLES.get(u.role, {}).get("name", u.role),
+        "show_prices": show_prices(u.role),
         "tenant": {"id": tenant.id, "name": tenant.name, "slug": tenant.slug, "plan": tenant.plan} if tenant else None,
     })
 

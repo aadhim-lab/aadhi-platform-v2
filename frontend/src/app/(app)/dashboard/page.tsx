@@ -1,12 +1,13 @@
 "use client";
 import { Activity, CheckCircle2, Clock, DollarSign, FolderKanban, Plus, Rocket, ShieldAlert } from "lucide-react";
 import Link from "next/link";
-import { useAuth } from "@/components/AuthContext";
+import { useAuth, useShowPrices } from "@/components/AuthContext";
 import { Bars, Card, Empty, ErrorBox, Loading, Progress, Ring, Status } from "@/components/ui";
 import { ago, usd, useApi } from "@/lib/api";
 
 export default function Dashboard() {
   const { me, can } = useAuth();
+  const showPrices = useShowPrices();
   const { data, error, loading } = useApi<any>("/dashboard", 10000);
   if (loading && !data) return <Loading />;
   if (!data) return <ErrorBox error={error} />;
@@ -16,7 +17,8 @@ export default function Dashboard() {
     { l: "Active projects", v: k.active_projects, sub: `${k.total_projects} total`, icon: FolderKanban, c: "#3b82f6" },
     { l: "Task success rate", v: k.task_success_rate == null ? "—" : `${k.task_success_rate}%`, sub: "completed vs blocked", icon: CheckCircle2, c: "#22c55e" },
     { l: "Avg task duration", v: k.avg_task_minutes == null ? "—" : `${k.avg_task_minutes} min`, sub: "per agent task", icon: Clock, c: "#a855f7" },
-    { l: "Spend (30 days)", v: usd(k.spend_30d_usd), sub: "metered model & compute", icon: DollarSign, c: "#f5b700" },
+    showPrices ? { l: "Spend (30 days)", v: usd(k.spend_30d_usd), sub: "metered model & compute", icon: DollarSign, c: "#f5b700" }
+      : { l: "Pricing", v: "On request", sub: "request a quote from any project", icon: DollarSign, c: "#f5b700" },
   ];
   return (
     <>

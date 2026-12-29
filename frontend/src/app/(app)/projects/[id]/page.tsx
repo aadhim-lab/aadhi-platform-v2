@@ -5,7 +5,8 @@ import { Archive,
 } from "lucide-react";
 import { useParams, useRouter, useSearchParams } from "next/navigation";
 import { Suspense, useState } from "react";
-import { useAuth } from "@/components/AuthContext";
+import { useAuth, useShowPrices } from "@/components/AuthContext";
+import { RequestQuote } from "@/components/RequestQuote";
 import Analysis from "@/components/project/Analysis";
 import ApprovalsList from "@/components/project/Approvals";
 import Connections from "@/components/project/Connections";
@@ -41,6 +42,7 @@ function ProjectView() {
   const params = useSearchParams();
   const router = useRouter();
   const { can } = useAuth();
+  const showPrices = useShowPrices();
   const tab = params.get("tab") || "analysis";
   const { data: p, error, reload } = useApi<any>(`/projects/${id}`, 6000);
   const repos = useApi<any>(can("projects.edit") ? "/integrations/github" : null);
@@ -64,9 +66,10 @@ function ProjectView() {
       <div className="page-h">
         <div style={{ minWidth: 0 }}>
           <div className="row" style={{ flexWrap: "wrap" }}><h1>{p.name}</h1><Status s={p.status} /><span className="chip">{label(p.kind)}</span>{p.mode && <span className="chip">{label(p.mode)}</span>}</div>
-          <p className="small">{p.repository ? <>Repository <b>{p.repository.full_name}</b> · </> : null}Spend {usd(p.spent_usd)} of {usd(p.budget_usd)} · Correlation <span className="mono">{p.correlation_id.slice(0, 12)}</span></p>
+          <p className="small">{p.repository ? <>Repository <b>{p.repository.full_name}</b> · </> : null}{showPrices && <>Spend {usd(p.spent_usd)} of {usd(p.budget_usd)} · </>}Correlation <span className="mono">{p.correlation_id.slice(0, 12)}</span></p>
         </div>
         <span className="spacer" />
+        {!showPrices && <RequestQuote projectId={p.id} />}
         {can("projects.edit") && <button className="btn" onClick={() => setAddReq(true)}><Plus size={16} /> Add input</button>}
         {can("projects.edit") && btn(["draft", "analysed", "planned", "approved"].includes(p.status), "/analyse", p.status === "draft" ? "Analyse" : "Re-analyse", Wand2)}
         {can("projects.edit") && btn(["analysed", "planned"].includes(p.status) && !p.analysis?.refining, "/plan", p.status === "planned" ? "Re-plan" : "Plan & form team", ClipboardList, p.status === "analysed" ? "primary" : "")}

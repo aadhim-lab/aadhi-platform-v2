@@ -38,6 +38,11 @@ class Settings(BaseSettings):
     preview_runner_token: str = ""  # optional; without it each request carries a per-preview signature
     preview_public_url: str = "https://preview.intelliaadhi.io"
     preview_max_bundle_mb: int = 60
+    # Where "Request a quote" messages are emailed, in addition to the platform team's in-app notifications.
+    # Comma-separated. Empty: only platform owners and super administrators are emailed.
+    quote_inbox: str = ""
+    # Customers (tenant users) see no price amounts; set true to show them again.
+    show_prices_to_customers: bool = False
 
     # Outbound email (verification, password reset). Any SMTP provider works.
     smtp_host: str = ""

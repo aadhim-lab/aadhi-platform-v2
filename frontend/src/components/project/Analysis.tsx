@@ -1,10 +1,13 @@
 "use client";
 import { Fragment } from "react";
 import { AlertTriangle, CheckCircle2, Info, Layers, Target } from "lucide-react";
+import { useShowPrices } from "@/components/AuthContext";
+import { RequestQuote } from "@/components/RequestQuote";
 import { Alert, Card, Empty, Progress, Ring, Status } from "@/components/ui";
 import { label, usd, useApi } from "@/lib/api";
 
 export default function Analysis({ project }: { project: any }) {
+  const showPrices = useShowPrices();
   const a = project.analysis || {};
   const scope = useApi<any>(`/projects/${project.id}/scope`);
   if (!a.completeness) return <Empty>This requirement has not been analysed yet. Use <b>Analyse</b> above.</Empty>;
@@ -38,9 +41,11 @@ export default function Analysis({ project }: { project: any }) {
           </div>
           {est && <div className="hr" />}
           {est && <div className="row small" style={{ flexWrap: "wrap", gap: 18 }}>
-            <span>Estimated model cost: <b className="gold">{usd(est.cost_range_usd[0])} – {usd(est.cost_range_usd[1])}</b></span>
-            <span className="muted">{est.tasks} tasks · ref. {est.model_reference}</span>
-            <span className="xs faint">{est.assumptions}</span></div>}
+            {showPrices ? <>
+              <span>Estimated model cost: <b className="gold">{usd(est.cost_range_usd[0])} – {usd(est.cost_range_usd[1])}</b></span>
+              <span className="muted">{est.tasks} tasks · ref. {est.model_reference}</span>
+              <span className="xs faint">{est.assumptions}</span></>
+            : <><span className="muted">{est.tasks} tasks planned</span><RequestQuote projectId={project.id} small /></>}</div>}
         </Card>
       </div>
       <div className="grid g3">

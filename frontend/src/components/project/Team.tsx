@@ -1,8 +1,10 @@
 "use client";
+import { useShowPrices } from "@/components/AuthContext";
 import { Card, Empty, Loading, Status } from "@/components/ui";
 import { label, usd, useApi } from "@/lib/api";
 
 export default function Team({ project }: { project: any }) {
+  const showPrices = useShowPrices();
   const { data } = useApi<any[]>(`/projects/${project.id}/team`, project.status === "running" ? 5000 : 0);
   if (!data) return <Loading />;
   if (!data.length) return <Empty>The team is formed when the plan is created.</Empty>;
@@ -19,7 +21,7 @@ export default function Team({ project }: { project: any }) {
       <div className="col" style={{ gap: 4 }}>
         {a.tasks.map((t: any) => <div key={t.id} className="row xs"><span className="chip mono">{t.key}</span><span style={{ flex: 1 }}>{t.title}</span><Status s={t.status} /></div>)}
       </div>
-      <div className="xs faint">Cost so far: {usd(a.cost_usd)}</div>
+      {showPrices && <div className="xs faint">Cost so far: {usd(a.cost_usd)}</div>}
     </div>
   );
   return (
