@@ -40,7 +40,7 @@ class Settings(BaseSettings):
     preview_max_bundle_mb: int = 60
     # Where "Request a quote" messages are emailed, in addition to the platform team's in-app notifications.
     # Comma-separated. Empty: only platform owners and super administrators are emailed.
-    quote_inbox: str = ""
+    quote_inbox: str = "admin@intelliaadhi.io"
     # Customers (tenant users) see no price amounts; set true to show them again.
     show_prices_to_customers: bool = False
 

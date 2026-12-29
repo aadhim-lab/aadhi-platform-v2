@@ -1,12 +1,14 @@
 """Request a quote: customers ask for a price instead of seeing price amounts; the platform team replies."""
 from __future__ import annotations
 
+import hashlib
 import logging
+from datetime import timedelta
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel, EmailStr, Field
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from .. import audit
@@ -15,6 +17,7 @@ from ..config import get_settings
 from ..db import get_db
 from ..deps import Principal, get_principal, get_project_for, require
 from ..mailer import MailNotConfigured, send_mail
+from ..middleware import client_ip
 from ..models import Project, QuoteRequest, Tenant, User, utcnow
 from ..rbac import ROLES
 
@@ -27,8 +30,21 @@ ANSWERING_ROLES = ("platform_owner", "platform_super_admin")
 
 class QuoteIn(BaseModel):
     project_id: str | None = Field(default=None, max_length=32)
-    topic: Literal["project", "plan", "budget"] = "project"
+    topic: Literal["project", "plan", "budget", "launch", "scale", "enterprise"] = "project"
     message: str = Field(default="", max_length=4000)
+
+
+class PublicQuoteIn(BaseModel):
+    name: str = Field(min_length=2, max_length=200)
+    email: EmailStr
+    company: str = Field(default="", max_length=200)
+    plan: Literal["launch", "scale", "enterprise", "plan"] = "plan"
+    message: str = Field(default="", max_length=4000)
+    website: str = Field(default="", max_length=200)  # honeypot: people never see or fill this field
+
+
+PLAN_NAMES = {"launch": "Launch", "scale": "Scale", "enterprise": "Enterprise", "plan": "Not sure yet",
+              "project": "A project", "budget": "More budget"}
 
 
 class ReplyIn(BaseModel):
@@ -36,11 +52,25 @@ class ReplyIn(BaseModel):
     reply: str = Field(default="", max_length=8000)
 
 
+def _staff(db: Session) -> list[User]:
+    return list(db.scalars(select(User).where(User.role.in_(ANSWERING_ROLES), User.is_active.is_(True))))
+
+
+def _alert_team(db: Session, staff: list[User], title: str, body: str, lines: list[str]) -> None:
+    for u in staff:
+        audit.notify(db, u.tenant_id, title, body=body[:500], link="/admin?tab=quotes", kind="info", user_id=u.id)
+    db.commit()
+    s = get_settings()
+    lines += ["", f"Reply in ASF: {s.public_url.rstrip('/')}/admin?tab=quotes"]
+    _mail([*(s.quote_inbox.split(",") if s.quote_inbox else []), *(u.email for u in staff)], title, "\n".join(lines))
+
+
 def _out(db: Session, q: QuoteRequest) -> dict:
     project = db.get(Project, q.project_id) if q.project_id else None
     tenant = db.get(Tenant, q.tenant_id)
-    return to_dict(q, extra={"project_name": project.name if project else "",
-                             "organisation": tenant.name if tenant else ""})
+    org = q.company if q.source == "website" else (tenant.name if tenant else "")
+    return to_dict(q, exclude={"ip_hash"}, extra={"project_name": project.name if project else "",
+                                                  "organisation": org, "plan_name": PLAN_NAMES.get(q.topic, q.topic)})
 
 
 def _mail(to: list[str], subject: str, text: str) -> int:
@@ -71,21 +101,43 @@ def request_quote(body: QuoteIn, p: Principal = Depends(require("projects.view")
     audit.record(db, "quote.requested", resource_type="quote_request", resource_id=q.id, **p.audit_kwargs())
 
     tenant = db.get(Tenant, p.tenant_id)
-    what = f"project “{project.name}”" if project else f"the {body.topic}"
+    what = f"project “{project.name}”" if project else PLAN_NAMES.get(body.topic, body.topic)
     title = f"Quote requested: {tenant.name if tenant else 'a customer'} for {what}"
-    staff = db.scalars(select(User).where(User.role.in_(ANSWERING_ROLES), User.is_active.is_(True))).all()
-    for u in staff:
-        audit.notify(db, u.tenant_id, title, body=body.message[:500], link="/admin?tab=quotes", kind="info",
-                     user_id=u.id)
-    db.commit()
-
-    s = get_settings()
     lines = [title, "", f"From: {p.user.name} <{p.user.email}>", f"Organisation: {tenant.name if tenant else ''}"]
     if project:
         lines.append(f"Project: {project.name}")
-    lines += ["", body.message or "(no message)", "", f"Reply in ASF: {s.public_url.rstrip('/')}/admin?tab=quotes"]
-    _mail([*(s.quote_inbox.split(",") if s.quote_inbox else []), *(u.email for u in staff)], title, "\n".join(lines))
+    lines += ["", body.message or "(no message)"]
+    _alert_team(db, _staff(db), title, body.message, lines)
     return _out(db, q)
+
+
+@router.post("/public/quotes", status_code=201)
+def website_quote(body: PublicQuoteIn, request: Request, db: Session = Depends(get_db)):
+    """Request a quote from the public website, without an account. Rate limited per address and per network."""
+    if body.website:  # a bot filled the hidden field: pretend it worked
+        return {"ok": True}
+    staff = _staff(db)
+    if not staff:
+        raise HTTPException(503, "Quote requests are not available right now. Please email admin@intelliaadhi.io.")
+    ip_hash = hashlib.sha256(f"{get_settings().secret_key}:{client_ip(request)}".encode()).hexdigest()
+    since = utcnow() - timedelta(hours=1)
+    recent = db.scalar(select(func.count(QuoteRequest.id)).where(
+        QuoteRequest.source == "website", QuoteRequest.created_at >= since,
+        (QuoteRequest.ip_hash == ip_hash) | (QuoteRequest.contact_email == body.email.lower())))
+    if recent and recent >= 3:
+        raise HTTPException(429, "Thanks, we already have your request. We will be in touch soon.")
+    q = QuoteRequest(tenant_id=staff[0].tenant_id, contact_email=body.email.lower(), contact_name=body.name.strip(),
+                     company=body.company.strip(), source="website", ip_hash=ip_hash, topic=body.plan,
+                     message=body.message.strip())
+    db.add(q)
+    db.flush()
+    audit.record(db, "quote.requested", tenant_id=q.tenant_id, actor_label=q.contact_email,
+                 resource_type="quote_request", resource_id=q.id, data={"source": "website", "plan": body.plan})
+    title = f"Website quote request: {q.company or q.contact_name} ({PLAN_NAMES[body.plan]})"
+    lines = [title, "", f"From: {q.contact_name} <{q.contact_email}>", f"Company: {q.company or '-'}",
+             f"Plan: {PLAN_NAMES[body.plan]}", "", q.message or "(no message)"]
+    _alert_team(db, staff, title, q.message, lines)
+    return {"ok": True}
 
 
 @router.get("/quotes")

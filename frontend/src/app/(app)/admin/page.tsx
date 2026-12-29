@@ -3,6 +3,7 @@ import { Building2, DollarSign, MessageSquareQuote, FileClock, KeyRound, ScrollT
 import { FormEvent, Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { useAuth, useShowPrices } from "@/components/AuthContext";
+import { PricingPlans } from "@/components/PricingPlans";
 import { RequestQuote } from "@/components/RequestQuote";
 import { Alert, Bars, Card, Empty, ErrorBox, Field, Loading, Status } from "@/components/ui";
 import { api, fmtDate, label, usd, useApi } from "@/lib/api";
@@ -83,9 +84,9 @@ function UsageTab() {
   if (!u.data) return <Loading />;
   if (!showPrices) return (
     <div className="col" style={{ gap: 16 }}>
-      <Card title="Pricing" icon={<MessageSquareQuote size={16} />}>
-        <p className="small" style={{ marginTop: 0 }}>Pricing is tailored to each organisation. Tell us what you need and we will send you a quote.</p>
-        <RequestQuote topic="plan" />
+      <Card title="Plans and pricing" icon={<MessageSquareQuote size={16} />}>
+        <p className="small muted" style={{ marginTop: 0, marginBottom: 22 }}>Every plan is quoted for your organisation. Pick the one that fits and we will reply within one business day, by email and under Quotes.</p>
+        <PricingPlans action={(plan) => <RequestQuote topic={plan} block />} />
       </Card>
       <div className="grid g3">
         {u.data.by_kind.map((k: any) => <div key={k.kind} className="card kpi"><div><div className="l">{label(k.kind)}</div><div className="v">{Math.round(k.quantity).toLocaleString()}</div><div className="xs faint">last 30 days</div></div></div>)}

@@ -1,9 +1,10 @@
 import {
   BadgeCheck, Boxes, Bug, Building2, CheckCircle2, ClipboardCheck, FileSearch, GitPullRequest, KeyRound, Layers,
-  Lock, Rocket, ScrollText, ShieldCheck, Sparkles, Users, Wrench,
+  Clock, Lock, MessageSquareQuote, Rocket, ScrollText, ShieldCheck, Sparkles, Users, Wrench,
 } from "lucide-react";
 import type { Metadata } from "next";
 import Link from "next/link";
+import { PricingPlans, WebsiteQuoteButton } from "@/components/PricingPlans";
 import { PublicPage } from "@/components/PublicChrome";
 
 export const metadata: Metadata = {
@@ -49,6 +50,7 @@ const FAQ = [
   ["Can ASF build Android and iPhone apps?", "Yes. It builds a Flutter app together with an admin web app and a public website with store badges. Test APKs and iPhone simulator builds are made on your GitHub, and you can download them or email them to testers. With your own Google Play and Apple developer accounts, approved releases are uploaded to Google Play and TestFlight. Testing on real iPhones needs an Apple developer account."],
   ["Can the apps use my existing systems?", "Yes. Connect your own database (PostgreSQL, MySQL, SQL Server, Oracle, MongoDB), OneDrive or SharePoint Excel, Google Sheets, or a document extraction service. The platform checks each connection and keeps the passwords encrypted. The AI agents never see them."],
   ["Does ASF deploy to my servers?", "Not on its own. It prepares the release package, runbook and rollback notes, and records deployments only after approval and health verification. Automated cloud provisioning is on the roadmap."],
+  ["How much does ASF cost?", "Every plan is quoted for you, based on your team, the apps you need and your timeline, so you never pay for capacity you do not use. Request a quote and we reply within one business day. You can use the free trial while you decide."],
   ["What is included in the free trial?", "Up to 3 projects and 5 team members in your organisation, with every feature enabled. You use your own AI model key, so there is no hidden usage charge from us."],
   ["Is my data safe?", "Each organisation is isolated. Passwords are hashed, credentials are encrypted at rest, sessions use secure HTTP-only cookies, and you can turn on two-factor authentication."],
 ] as const;
@@ -132,6 +134,20 @@ export default function Home() {
         </div>
       </section>
 
+      <section id="pricing" className="pub-sec">
+        <div style={{ textAlign: "center", maxWidth: 760, margin: "0 auto 40px" }}>
+          <div className="eyebrow">Pricing</div>
+          <h2>Your price, built around <span className="gold">what you ship</span></h2>
+          <p className="lead" style={{ margin: "0 auto" }}>No rate cards and no surprise bills. Pick the plan that sounds like you and we&apos;ll send a quote tailored to your team, your apps and your launch date.</p>
+        </div>
+        <PricingPlans action={(plan) => <WebsiteQuoteButton plan={plan} />} />
+        <div className="quote-strip">
+          <span><Clock size={15} /> Quote within one business day</span>
+          <span><ShieldCheck size={15} /> Free trial while you decide</span>
+          <span><MessageSquareQuote size={15} /> Or email <a className="gold" href="mailto:admin@intelliaadhi.io">admin@intelliaadhi.io</a></span>
+        </div>
+      </section>
+
       <section className="pub-sec alt">
         <div className="grid-3" style={{ alignItems: "center" }}>
           <div style={{ gridColumn: "span 2" }}>
@@ -147,6 +163,7 @@ export default function Home() {
             <h3>Ready when you are</h3>
             <p style={{ marginBottom: 16 }}>No card required.</p>
             <Link href="/signup" className="btn primary lg" style={{ width: "100%" }}>Create free account</Link>
+            <Link href="/quote" className="btn lg" style={{ width: "100%", marginTop: 10 }}>Request a quote</Link>
             <p className="xs faint" style={{ marginTop: 10 }}>Already have an account? <Link href="/login" className="gold">Sign in</Link></p>
           </div>
         </div>
@@ -161,6 +178,7 @@ export default function Home() {
         <div className="row" style={{ marginTop: 26, gap: 12 }}>
           <Boxes size={18} className="gold" /><span className="muted">Ready to see it on your own requirement?</span>
           <Link href="/signup" className="btn primary">Start free trial</Link>
+          <Link href="/quote" className="btn">Request a quote</Link>
         </div>
       </section>
     </PublicPage>

@@ -635,7 +635,11 @@ class QuoteRequest(TenantScoped, Base):
     requested_by: Mapped[str | None] = mapped_column(String(32), ForeignKey("users.id", ondelete="SET NULL"),
                                                      nullable=True)
     contact_email: Mapped[str] = mapped_column(String(254), default="")
-    topic: Mapped[str] = mapped_column(String(40), default="project")  # project|plan|budget
+    contact_name: Mapped[str] = mapped_column(String(200), default="")
+    company: Mapped[str] = mapped_column(String(200), default="")
+    source: Mapped[str] = mapped_column(String(20), default="app")  # app|website
+    ip_hash: Mapped[str] = mapped_column(String(64), default="", index=True)
+    topic: Mapped[str] = mapped_column(String(40), default="project")  # project|plan|budget|launch|scale|enterprise
     message: Mapped[str] = mapped_column(Text, default="")
     status: Mapped[str] = mapped_column(String(20), default="open")  # open|quoted|closed
     reply: Mapped[str] = mapped_column(Text, default="")

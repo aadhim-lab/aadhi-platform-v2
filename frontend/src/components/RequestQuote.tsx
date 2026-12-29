@@ -5,8 +5,8 @@ import { Alert, Field, Modal } from "@/components/ui";
 import { api } from "@/lib/api";
 
 /** "Request a quote" button: customers ask the platform team for a price instead of seeing price amounts. */
-export function RequestQuote({ projectId, topic = "project", label = "Request a quote", small }:
-  { projectId?: string; topic?: "project" | "plan" | "budget"; label?: string; small?: boolean }) {
+export function RequestQuote({ projectId, topic = "project", label = "Request a quote", small, block }:
+  { projectId?: string; topic?: string; label?: string; small?: boolean; block?: boolean }) {
   const [open, setOpen] = useState(false);
   const [msg, setMsg] = useState("");
   const [busy, setBusy] = useState(false);
@@ -22,7 +22,7 @@ export function RequestQuote({ projectId, topic = "project", label = "Request a 
   }
 
   return (<>
-    <button className={`btn ${small ? "sm" : ""} primary`} onClick={() => { setOpen(true); setDone(null); setErr(null); }}>
+    <button className={`btn ${small ? "sm" : block ? "lg" : ""} primary`} style={block ? { width: "100%" } : undefined} onClick={() => { setOpen(true); setDone(null); setErr(null); }}>
       <MessageSquareQuote size={15} />{label}
     </button>
     {open && <Modal title="Request a quote" onClose={() => setOpen(false)}>

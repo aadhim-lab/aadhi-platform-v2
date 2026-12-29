@@ -49,3 +49,25 @@ def test_request_reply_and_scoping(client, monkeypatch):
     assert sent and sent[0][0].startswith("q-")  # the customer is emailed the reply
     mine = a.get("/api/v1/quotes").json()
     assert mine[0]["reply"] == "Fixed price, 6 weeks."
+
+
+def test_website_quote_without_an_account(client, monkeypatch):
+    sent = []
+    monkeypatch.setattr("app.routers.quotes.send_mail", lambda to, subject, text, html=None: sent.append((to, subject)))
+    v = TestClient(client.app)
+    body = {"name": "Priya", "email": f"p-{uuid.uuid4().hex[:6]}@example.org", "company": "Acme Health",
+            "plan": "scale", "message": "Two apps, 40 users"}
+    assert v.post("/api/v1/public/quotes", json=body).status_code == 201
+    assert any(to == "admin@intelliaadhi.io" for to, _ in sent)  # the platform mailbox gets it
+    assert v.post("/api/v1/public/quotes", json={**body, "email": "not-an-email"}).status_code == 422
+    sent.clear()
+    assert v.post("/api/v1/public/quotes", json={**body, "website": "http://spam"}).status_code == 201
+    assert not sent  # the honeypot is silently dropped
+    v.post("/api/v1/public/quotes", json=body)
+    v.post("/api/v1/public/quotes", json=body)
+    assert v.post("/api/v1/public/quotes", json=body).status_code == 429  # 3 an hour per address or network
+
+    login(client)
+    q = next(x for x in client.get("/api/v1/quotes").json() if x["contact_email"] == body["email"])
+    assert q["source"] == "website" and q["organisation"] == "Acme Health" and q["plan_name"] == "Scale"
+    assert "ip_hash" not in q
