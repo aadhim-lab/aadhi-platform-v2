@@ -115,15 +115,31 @@ def detect_domains(text: str) -> list[str]:
     return [d for d, kws in DOMAINS.items() if any(has_keyword(t, k) for k in kws)]
 
 
+# "No admin web app, no payments" or "without third-party sign-in" excludes those things: a requirement that
+# rules something out must never get it planned in (governance: never silently change scope).
+_NEGATED = re.compile(r"(?<![a-z0-9])(?:no|not|without|excluding|except|never|don't need|do not need|"
+                      r"doesn't need|does not need|out of scope:?)\s+[^.;:!?\n]*", re.I)
+
+
+def excluded_text(text: str) -> str:
+    """The parts of a requirement that say what is NOT wanted ("no admin web app, no payments")."""
+    return " ".join(m.group(0) for m in _NEGATED.finditer(text)).lower()
+
+
 def required_capabilities(text: str, kind: str) -> list[str]:
-    t = text.lower()
+    excluded = excluded_text(text)
+    t = _NEGATED.sub(" ", text).lower()
     caps = {"business_analysis", "requirement_analysis", "solution_architecture", "code_review", "qa_engineering",
             "security_engineering", "technical_writing", "project_management", "release_validation"}
     for cap, kws in CAPABILITY_TRIGGERS.items():
         if any(has_keyword(t, k) for k in kws):
             caps.add(cap)
-    if "mobile_development" in caps:
-        caps.add("frontend_development")  # standard practice: a web admin console and public site with store links
+    no_web = any(has_keyword(excluded, k) for k in ("admin", "web", "website"))
+    if "mobile_development" in caps and not no_web:  # usual: a web admin console and public site with store links
+        caps.add("frontend_development")
+    if "mobile_development" in caps and no_web and not any(
+            has_keyword(t, k) for k in ("web", "website", "portal", "dashboard", "frontend", "browser")):
+        caps.discard("frontend_development")  # the phone app is the whole user interface
     if caps & {"frontend_development", "mobile_development"}:
         caps.add("ui_ux_design")
         static_site = any(has_keyword(t, k) for k in ("static", "landing page", "brochure")) and not any(

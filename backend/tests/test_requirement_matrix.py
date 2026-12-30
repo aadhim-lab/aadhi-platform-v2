@@ -377,3 +377,17 @@ def test_archive_frees_a_trial_project_slot(client, stubs, monkeypatch):
     assert all(x["id"] != pid for x in client.get("/api/v1/projects").json())
     assert [x["id"] for x in client.get("/api/v1/projects?status=archived").json()] == [pid]
     assert client.post("/api/v1/projects", json={"name": "Second", "requirement": "x" * 40}).status_code == 201
+
+
+def test_things_the_requirement_rules_out_are_not_planned():
+    from app.services import requirements
+
+    text = ("TaskNest: a small to-do app. People sign up with their name, email and password. There is an Android and "
+            "iPhone app (Flutter) and one Node.js Express server with a PostgreSQL database. No sample data: a new user "
+            "starts with an empty list. Keep it small: no admin web app, no payments, no third-party sign-in.")
+    caps = requirements.required_capabilities(text, "new_product")
+    assert "payment_integration" not in caps and "frontend_development" not in caps
+    assert {"mobile_development", "backend_development", "database_development"} <= set(caps)
+    # without the exclusions the usual admin console and payments are still planned
+    caps2 = requirements.required_capabilities("A shop app for Android with Stripe payments.", "new_product")
+    assert {"payment_integration", "frontend_development"} <= set(caps2)
