@@ -391,3 +391,17 @@ def test_things_the_requirement_rules_out_are_not_planned():
     # without the exclusions the usual admin console and payments are still planned
     caps2 = requirements.required_capabilities("A shop app for Android with Stripe payments.", "new_product")
     assert {"payment_integration", "frontend_development"} <= set(caps2)
+
+
+def test_a_mobile_app_that_rules_out_a_web_app_and_payments_gets_neither_planned(client, stubs):
+    _org(client, "Nest Org", "nest@example.com", stubs)
+    req = ("TaskNest: a small to-do app for one person. People sign up with their name, email and password, then sign "
+           "in. They add, complete and delete their own tasks. There is an Android and iPhone app (Flutter) and one "
+           "Node.js Express server with a PostgreSQL database. No sample data. Keep it small: no admin web app, no "
+           "payments, no third-party sign-in.")
+    pid = client.post("/api/v1/projects", json={"name": "Nest", "requirement": req}).json()["id"]
+    analyse(client, pid)
+    client.post(f"/api/v1/projects/{pid}/plan?use_rules=true")
+    planned = {t["key"] for t in client.get(f"/api/v1/projects/{pid}/graph").json()["tasks"]}
+    assert {"T-MOB", "T-API"} <= planned
+    assert not planned & {"T-WEB", "T-PAY", "T-INT"}

@@ -103,7 +103,7 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
             "and hashes passwords. Never seed or return sample people or records; an empty list is the honest answer.",
             "Backend source code and OpenAPI contract", deps=[k for k in ("T-ARCH", "T-DB") if k in {s.key for s in specs}])
         build_keys.append("T-API")
-        if "frontend_development" in caps or "ui_ux_design" in caps:
+        if "frontend_development" in caps or ("ui_ux_design" in caps and "mobile_development" not in caps):
             if "mobile_development" in caps:
                 add("T-WEB", "Admin web app & public website", "develop", "frontend_development", MILESTONES[2],
                     "Implement, against the API contract and design system: (1) the admin web app the business uses "
