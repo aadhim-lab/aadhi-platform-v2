@@ -351,3 +351,16 @@ def test_argument_order_ignores_names_shared_by_different_functions():
              "server/models/user.js": "class User {\n  constructor(username, email, password) {}\n}\n"
                                       "const u = new User(username, email, password);\n"}
     assert [f for f in integrity.run(files) if f["check"] == "argument_order"] == []
+
+
+def test_fake_passwords_in_tests_do_not_block_a_release_but_real_keys_do():
+    from app.services import scanners
+
+    found = scanners.secret_scan({
+        "tests/integration/auth.test.js": "const user = { email: 'a@b.co', password: 'Passw0rd123!' };\n"
+                                          "const key = 'AKIA" + "ABCDEFGHIJKLMNOP';\n",
+        "server/config.js": "const db = { password: 'SuperSecret99' };\n"})
+    sev = {(f["file"], f["rule"]): f["severity"] for f in found}
+    assert sev[("tests/integration/auth.test.js", "hardcoded-password")] == "low"
+    assert sev[("tests/integration/auth.test.js", "aws-access-key")] == "critical"
+    assert sev[("server/config.js", "hardcoded-password")] == "high"

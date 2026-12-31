@@ -57,8 +57,13 @@ def secret_scan(files: dict[str, str]) -> list[dict]:
         for i, line in enumerate(content.splitlines(), 1):
             for rule, pat, sev in SECRET_RULES:
                 if pat.search(line):
+                    msg = f"Potential secret ({rule})"
+                    if rule in ("hardcoded-password", "generic-api-key") and _is_test_path(path):
+                        # a made-up password for a throwaway test user is test data, not a credential; real key
+                        # formats (AWS, GitHub, Stripe, private keys) stay critical everywhere
+                        sev, msg = "low", f"Test data that looks like a credential ({rule}); keep it fake"
                     out.append({"scanner": "secrets", "rule": rule, "severity": sev, "file": path, "line": i,
-                                "message": f"Potential secret ({rule})"})
+                                "message": msg})
     return out
 
 
