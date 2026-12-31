@@ -484,20 +484,32 @@ def _split_args(s: str) -> list[str]:
     return [a.strip() for a in out]
 
 
+_GENERIC_NAMES = {"constructor", "build", "init", "create", "update", "call", "run", "handle", "apply", "copyWith",
+                  "toString", "fromJson", "toJson", "map", "then", "get", "post", "put", "patch", "delete"}
+
+
 def check_argument_order(files: dict[str, str]) -> list[Finding]:
     sigs: dict[str, list[str]] = {}
+    conflicting: set[str] = set()
+
+    def remember(name: str, params: list[str]) -> None:
+        if name in sigs and sigs[name] != params:
+            conflicting.add(name)  # two functions share the name; which one a call means is unknown
+        sigs.setdefault(name, params)
+
     for p, c in files.items():
         if _is_test(p) or c.startswith("[truncated"):
             continue
         if p.endswith(".dart"):
             for m in _DART_SIG.finditer(c):
-                params = [x.strip().split()[-1] for x in m.group(2).split(",")]
-                sigs.setdefault(m.group(1), params)
+                remember(m.group(1), [x.strip().split()[-1] for x in m.group(2).split(",")])
         elif p.endswith(JS_EXT + FRONTEND_EXT):
             for m in _JS_SIG.finditer(c):
                 name = m.group(1) or m.group(2) or m.group(3)
                 if name and name not in ("if", "for", "while", "switch", "catch", "function"):
-                    sigs.setdefault(name, [x.strip() for x in m.group(4).split(",")])
+                    remember(name, [x.strip() for x in m.group(4).split(",")])
+    for name in [n for n in sigs if n in _GENERIC_NAMES or n in conflicting]:
+        sigs.pop(name, None)
     out: list[Finding] = []
     for p, raw in files.items():
         if _is_test(p) or not p.endswith((".dart",) + JS_EXT + FRONTEND_EXT) or raw.startswith("[truncated"):
@@ -658,6 +670,52 @@ def check_duplicate_servers(files: dict[str, str]) -> list[Finding]:
 
 CHECKS = (check_duplicate_servers, check_js_servers, check_api_contract, check_argument_order, check_dart_rules, check_localhost,
           check_sample_data, check_email_patterns)
+
+
+# Versions for packages generated servers commonly use; anything else gets the newest release ("latest").
+KNOWN_VERSIONS = {"express": "^4.21.2", "cors": "^2.8.5", "helmet": "^8.0.0", "express-rate-limit": "^7.5.0",
+                  "express-validator": "^7.2.1", "bcryptjs": "^2.4.3", "bcrypt": "^5.1.1", "jsonwebtoken": "^9.0.2",
+                  "pg": "^8.13.1", "dotenv": "^16.4.7", "morgan": "^1.10.0", "uuid": "^11.0.5", "joi": "^17.13.3",
+                  "cookie-parser": "^1.4.7", "compression": "^1.7.5", "winston": "^3.17.0", "zod": "^3.24.1",
+                  "nodemailer": "^6.9.16", "multer": "^1.4.5-lts.1", "knex": "^3.1.0", "sequelize": "^6.37.5",
+                  "mongoose": "^8.9.3", "redis": "^4.7.0", "ioredis": "^5.4.2", "axios": "^1.7.9"}
+_NONCONST_ENV = re.compile(r"\b(final|var)(\s+(?:String|bool|int)\s+|\s+)(\w+\s*=\s*(?:String|bool|int)\.fromEnvironment\()")
+
+
+def autofix(files: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """Mechanical fixes the platform makes itself before checking, the same way for every project:
+
+    * an npm package the server code uses but its package.json does not list is added to "dependencies";
+    * `final x = String.fromEnvironment(...)` becomes `const x = ...` (only the literal declaration form).
+
+    Returns the changed files and one note per change. Nothing that needs judgement is touched."""
+    changed: dict[str, str] = {}
+    notes: list[str] = []
+    missing: dict[str, set[str]] = {}
+    for f in check_js_servers(files):
+        m = re.search(r"uses the npm package `([^`]+)`, which `([^`]+)` does not list", f.message)
+        if m:
+            missing.setdefault(m.group(2), set()).add(m.group(1))
+    for scope, names in sorted(missing.items()):
+        try:
+            pkg = json.loads(files[scope])
+        except (KeyError, json.JSONDecodeError, ValueError):
+            continue
+        deps = pkg.setdefault("dependencies", {})
+        added = sorted(n for n in names if n not in deps and re.fullmatch(r"(@[a-z0-9._-]+/)?[a-z0-9._-]+", n))
+        for n in added:
+            deps[n] = KNOWN_VERSIONS.get(n, "latest")
+        if added:
+            changed[scope] = json.dumps(pkg, indent=2) + "\n"
+            notes.append(f"added {', '.join(added)} to {scope}")
+    for p, c in files.items():
+        if p.endswith(".dart") and not _is_test(p) and _NONCONST_ENV.search(c):
+            # inside a function body `const` is still valid Dart for a compile-time constant
+            new = _NONCONST_ENV.sub(lambda m: "const" + m.group(2) + m.group(3), c)
+            if new != c:
+                changed[p] = new
+                notes.append(f"made String.fromEnvironment const in {p}")
+    return changed, notes
 
 
 def run(files: dict[str, str]) -> list[dict]:

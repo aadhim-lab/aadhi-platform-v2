@@ -639,6 +639,12 @@ def h_qa(db: Session, project: Project, task: Task) -> dict:
         plan = out.get("test_plan", "")
         task.input_context = {**task.input_context, "tests_written": True, "criteria_map": criteria_map}
     files = storage.read_workspace(project.tenant_id, project.id)
+    fixed, notes = integrity.autofix(files)
+    if fixed:
+        for rel, content in fixed.items():
+            storage.write_workspace_file(project.tenant_id, project.id, rel, content)
+        files.update(fixed)
+        log(db, task, f"Fixed automatically: {'; '.join(notes)}"[:900], "info", "output")
     report = scanners.static_checks(files, get_settings().sandbox_timeout_seconds)
     # App integrity: the server can start, the app's calls match its routes, sign-up arguments line up, release
     # builds get the real server address, and no sample data or broken email checks ship. Each finding fails QA.

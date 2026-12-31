@@ -330,3 +330,24 @@ def test_a_correction_that_did_not_fix_its_finding_is_detected(project):
                                  "const u = String.fromEnvironment('API_BASE_URL');\n")
     assert runtime._unfixed_integrity(project, task) == []
     assert runtime._unfixed_integrity(project, SimpleNamespace(input_context={"defects": [{"message": "plain"}]})) == []
+
+
+def test_mechanical_problems_are_fixed_by_the_platform_itself():
+    files = {"server/package.json": '{"name": "s", "dependencies": {"express": "^4.21.2"}}',
+             "server/index.js": "const express = require('express');\nconst cors = require('cors');\n"
+                                "const x = require('some-new-lib');\nconst app = express();\napp.listen(3000);\n",
+             "mobile/lib/main.dart": "Widget build(c) {\n  final String apiBaseUrl = String.fromEnvironment('API_BASE_URL');\n"
+                                     "  return Text(apiBaseUrl);\n}\n"}
+    fixed, notes = integrity.autofix(files)
+    deps = __import__("json").loads(fixed["server/package.json"])["dependencies"]
+    assert deps == {"express": "^4.21.2", "cors": "^2.8.5", "some-new-lib": "latest"}
+    assert "const String apiBaseUrl = String.fromEnvironment(" in fixed["mobile/lib/main.dart"]
+    assert integrity.run({**files, **fixed}) == []
+    assert len(notes) == 2
+
+
+def test_argument_order_ignores_names_shared_by_different_functions():
+    files = {"server/models/task.js": "class Task {\n  constructor(title, description, userId) {}\n}\n",
+             "server/models/user.js": "class User {\n  constructor(username, email, password) {}\n}\n"
+                                      "const u = new User(username, email, password);\n"}
+    assert [f for f in integrity.run(files) if f["check"] == "argument_order"] == []
