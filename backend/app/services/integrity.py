@@ -632,7 +632,31 @@ def check_email_patterns(files: dict[str, str]) -> list[Finding]:
     return out
 
 
-CHECKS = (check_js_servers, check_api_contract, check_argument_order, check_dart_rules, check_localhost,
+def check_duplicate_servers(files: dict[str, str]) -> list[Finding]:
+    """Two copies of the server (src/ and server/src/) mean fixes land in one copy while the other still runs."""
+    js = {p: c for p, c in _js_files(files).items() if not _is_test(p)}
+    entries = sorted(p for p, c in js.items() if re.search(r"\.listen\(", _strip_comments(c)) and _is_server_file(c))
+    roots: dict[str, list[str]] = {}
+    for p in entries:
+        roots.setdefault(p.split("/")[0] if "/" in p else "", []).append(p)
+    if len(roots) < 2:
+        return []
+    keep = "server" if "server" in roots else max(roots, key=lambda r: len([q for q in js if q.startswith(r + "/")]))
+    out = []
+    for root, ps in sorted(roots.items()):
+        if root == keep:
+            continue
+        stray = sorted(q for q in files if (q.startswith(root + "/") if root else "/" not in q)
+                       and q.endswith(JS_EXT + (".json",)) and not _is_test(q))
+        out.append(Finding("duplicate_server", ps[0], 1,
+                           f"The project has two copies of the server: {keep or 'the root'}/ and {root or 'the root'}/. "
+                           f"Keep only {keep or 'the root'}/: move anything it is missing there, then delete the other "
+                           f"copy's files with {{\"path\": ..., \"delete\": true}} ({', '.join(stray[:12])}"
+                           f"{' …' if len(stray) > 12 else ''})."))
+    return out
+
+
+CHECKS = (check_duplicate_servers, check_js_servers, check_api_contract, check_argument_order, check_dart_rules, check_localhost,
           check_sample_data, check_email_patterns)
 
 

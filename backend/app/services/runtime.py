@@ -138,7 +138,8 @@ def build_context(db: Session, project: Project, task: Task, include_files: bool
 FILES_SCHEMA = ('Respond with JSON: {"summary": string, "files": [{"path": string, "content": string}], '
                 '"assumptions": string[], "notes": string[]}. Paths are relative to the repository root. '
                 'Return complete file contents (no placeholders, no ellipses). Never include secrets; use environment variables '
-                'and a .env.example with placeholder values.')
+                'and a .env.example with placeholder values. To remove a file that is now wrong or duplicated, list '
+                '{"path": string, "delete": true} instead of content.')
 DOCS_SCHEMA = ('Respond with JSON: {"summary": string, "documents": [{"path": string, "content": string}], '
                '"decisions": [{"title": string, "decision": string, "consequences": string}]}. Documents are markdown under docs/ '
                'unless stated otherwise.')
@@ -202,6 +203,22 @@ def record_usage(db: Session, project: Project, task: Task | None, model: str, t
 def write_files(db: Session, project: Project, task: Task, files: list) -> list[str]:
     written = []
     for f in files or []:
+        if isinstance(f, dict) and "path" in f and f.get("delete") is True:
+            # Removing a file the team generated (a duplicate copy, an obsolete module). Never in an existing
+            # customer system, where files are the customer's (governance: never overwrite customer data).
+            if project.kind in ("enhancement", "defect"):
+                log(db, task, f"Kept {f['path']}: files of an existing system are not deleted", "warn")
+                continue
+            try:
+                rel = storage.safe_rel_path(str(f["path"]))
+            except ValueError as e:
+                log(db, task, f"Rejected file path: {e}", "warn")
+                continue
+            if storage.read_workspace_file(project.tenant_id, project.id, rel) is not None:
+                storage.delete_workspace_file(project.tenant_id, project.id, rel)
+                written.append(rel)
+                log(db, task, f"Deleted {rel}", kind="output")
+            continue
         if not isinstance(f, dict) or "path" not in f or "content" not in f:
             continue
         try:
@@ -478,8 +495,44 @@ def h_develop(db: Session, project: Project, task: Task) -> dict:
     if not written:
         raise RuntimeError("Agent returned no usable files")
     log(db, task, f"Wrote {len(written)} file(s): {', '.join(written[:15])}{' …' if len(written) > 15 else ''}", kind="output")
+    # A correction for an integrity finding is checked straight away: an agent that says "fixed" while the same
+    # problem is still there is told so, with the file as it is now, and tries again (at most twice).
+    for attempt in range(2):
+        left = _unfixed_integrity(project, task)
+        if not left:
+            break
+        log(db, task, f"Still not fixed after the change ({len(left)}): {left[0][:200]}", "warn")
+        files_now = storage.read_workspace(project.tenant_id, project.id)
+        shown = "\n\n".join(f"--- {p} (current content) ---\n{files_now.get(p, '(missing)')[:12000]}"
+                             for p in dict.fromkeys(_finding_files(left)))
+        out = call_agent(db, project, task,
+                         "Your previous change did NOT fix these findings; the checker still reports:\n- "
+                         + "\n- ".join(left) + f"\n\n{shown}\n\nFix exactly these problems now. {FILES_SCHEMA}",
+                         max_tokens=32000)
+        more = write_files(db, project, task, out.get("files", []))
+        written += [w for w in more if w not in written]
+        log(db, task, f"Retry {attempt + 1}: wrote {len(more)} file(s)", kind="output")
     return {"summary": out.get("summary", ""), "files": written, "assumptions": out.get("assumptions", []),
             "notes": out.get("notes", [])}
+
+
+def _defect_check(d: dict) -> str | None:
+    m = re.match(r"\[(\w+)\] line \d+:", str(d.get("message", "")))
+    return m.group(1) if m else None
+
+
+def _unfixed_integrity(project: Project, task: Task) -> list[str]:
+    """Integrity findings this correction task was given that the checker still reports for the same file."""
+    wanted = {(c, d.get("file")) for d in (task.input_context or {}).get("defects", []) if (c := _defect_check(d))}
+    if not wanted:
+        return []
+    now = integrity.run(storage.read_workspace(project.tenant_id, project.id))
+    return [f"{f['file']}: [{f['check']}] line {f['line']}: {f['message']}" for f in now
+            if (f["check"], f["file"]) in wanted]
+
+
+def _finding_files(items: list[str]) -> list[str]:
+    return [i.split(":", 1)[0] for i in items]
 
 
 PATH_CAPABILITY = (("mobile/", "mobile_development"), ("web/", "frontend_development"),
@@ -631,7 +684,7 @@ def h_qa(db: Session, project: Project, task: Task) -> dict:
                      "compile_time_env": "Release build loses its settings", "localhost": "App points at localhost",
                      "sample_data": "Sample data shown as real", "email_pattern": "Email check rejects real addresses",
                      "screen_share": "Screen share will close the app",
-                     "runs": "Server does not run"}.get(r.get("check", ""), "Check failed")
+                     "runs": "Server does not run", "duplicate_server": "Two copies of the server"}.get(r.get("check", ""), "Check failed")
             d = Defect(tenant_id=project.tenant_id, project_id=project.id, title=f"{label}: {r['file']}"[:300],
                        description=r["detail"], severity="high", release_blocking=True, source_task_id=task.id)
             db.add(d)

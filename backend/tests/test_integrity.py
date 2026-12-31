@@ -281,3 +281,52 @@ def test_a_project_with_server_routes_but_no_way_to_start_fails(project):
     r = run_check.run(project, {"api/routes.py": "from fastapi import APIRouter\nrouter = APIRouter()\n"
                                                  "@router.get('/x')\ndef x(): ...\n"})
     assert r["status"] in ("failed", "not_run")
+
+
+# --------------------------------------------------------------------------------------------- fixes are verified
+def test_two_copies_of_the_server_are_reported_with_the_files_to_delete():
+    files = {"src/server.js": "const express = require('express');\nconst app = express();\napp.listen(3000);\n",
+             "src/routes/a.js": "module.exports = {};\n",
+             "server/package.json": '{"dependencies": {"express": "4"}, "scripts": {"start": "node src/server.js"}}',
+             "server/src/server.js": "const express = require('express');\nconst app = express();\n"
+                                     "app.listen(process.env.PORT);\n"}
+    found = [f for f in integrity.run(files) if f["check"] == "duplicate_server"]
+    assert len(found) == 1 and found[0]["file"] == "src/server.js"
+    assert "Keep only server/" in found[0]["message"] and "src/routes/a.js" in found[0]["message"]
+
+
+def test_agents_can_delete_generated_files_but_never_in_an_existing_system(project):
+    from types import SimpleNamespace
+
+    from app.services import runtime, storage
+
+    storage.write_workspace_file(project.tenant_id, project.id, "src/old.js", "x")
+    task = SimpleNamespace(id="t", project_id=project.id, tenant_id=project.tenant_id, key="T-FIX01")
+    logs = []
+    runtime_log = runtime.log
+    runtime.log = lambda db, t, msg, *a, **k: logs.append(msg)
+    try:
+        project.kind = "enhancement"
+        assert runtime.write_files(None, project, task, [{"path": "src/old.js", "delete": True}]) == []
+        assert storage.read_workspace_file(project.tenant_id, project.id, "src/old.js") == b"x"
+        project.kind = "new_product"
+        assert runtime.write_files(None, project, task, [{"path": "src/old.js", "delete": True}]) == ["src/old.js"]
+        assert storage.read_workspace_file(project.tenant_id, project.id, "src/old.js") is None
+    finally:
+        runtime.log = runtime_log
+
+
+def test_a_correction_that_did_not_fix_its_finding_is_detected(project):
+    from types import SimpleNamespace
+
+    from app.services import runtime, storage
+
+    storage.write_workspace_file(project.tenant_id, project.id, "mobile/lib/main.dart",
+                                 "void main() {\n  final u = String.fromEnvironment('API_BASE_URL');\n}\n")
+    d = {"file": "mobile/lib/main.dart", "message": "[compile_time_env] line 2: `String.fromEnvironment` is used ..."}
+    task = SimpleNamespace(input_context={"defects": [d]})
+    assert runtime._unfixed_integrity(project, task)  # the agent claimed a fix, but nothing changed
+    storage.write_workspace_file(project.tenant_id, project.id, "mobile/lib/main.dart",
+                                 "const u = String.fromEnvironment('API_BASE_URL');\n")
+    assert runtime._unfixed_integrity(project, task) == []
+    assert runtime._unfixed_integrity(project, SimpleNamespace(input_context={"defects": [{"message": "plain"}]})) == []

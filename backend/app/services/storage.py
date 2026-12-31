@@ -169,6 +169,12 @@ def write_workspace_file(tenant_id: str, project_id: str, rel: str, content: str
     return rel
 
 
+def delete_workspace_file(tenant_id: str, project_id: str, rel: str) -> str:
+    rel = safe_rel_path(rel)
+    backend().delete(_ws_prefix(tenant_id, project_id) + rel)
+    return rel
+
+
 def workspace_files(tenant_id: str, project_id: str) -> list[tuple[str, int]]:
     pre = _ws_prefix(tenant_id, project_id)
     return [(k[len(pre):], size) for k, size in backend().list(pre)]
