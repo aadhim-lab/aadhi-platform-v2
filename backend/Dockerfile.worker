@@ -1,0 +1,11 @@
+# Execution + browser worker image (Playwright/Chromium for genuine visual evidence)
+FROM mcr.microsoft.com/playwright/python:v1.66.1-noble
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
+RUN apt-get update && apt-get install -y --no-install-recommends nodejs && rm -rf /var/lib/apt/lists/* \
+    && useradd -u 10001 -m asf && mkdir -p /data/artifacts && chown -R asf /data
+WORKDIR /app
+COPY requirements.txt .
+RUN pip install -r requirements.txt playwright==1.66.1
+COPY app ./app
+USER asf
+CMD ["python", "-m", "app.worker"]

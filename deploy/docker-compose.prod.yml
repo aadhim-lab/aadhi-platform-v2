@@ -1,0 +1,219 @@
+# ASF production stack for a Traefik-fronted Docker host (Hostinger Docker Manager).
+# Secrets come from the environment (never committed). No host ports are published.
+x-asf-env: &asf-env
+  ASF_ENV: production
+  ASF_PUBLIC_URL: ${ASF_PUBLIC_URL:-https://intelliaadhi.io}
+  ASF_DATABASE_URL: postgresql+psycopg://asf:${POSTGRES_PASSWORD}@postgres:5432/asf
+  ASF_REDIS_URL: redis://:${REDIS_PASSWORD}@redis:6379/0
+  ASF_SECRET_KEY: ${ASF_SECRET_KEY}
+  ASF_ENCRYPTION_KEY: ${ASF_ENCRYPTION_KEY}
+  ASF_COOKIE_SECURE: "true"
+  ASF_ALLOW_SIGNUP: ${ASF_ALLOW_SIGNUP:-false}
+  ASF_BOOTSTRAP_EMAIL: ${ASF_BOOTSTRAP_EMAIL:-}
+  ASF_BOOTSTRAP_PASSWORD: ${ASF_BOOTSTRAP_PASSWORD:-}
+  ASF_BOOTSTRAP_ORG: ${ASF_BOOTSTRAP_ORG:-Aadhi}
+  ASF_MODEL_PROVIDER: ${ASF_MODEL_PROVIDER:-none}
+  ASF_MODEL_NAME: ${ASF_MODEL_NAME:-}
+  ASF_MODEL_API_KEY: ${ASF_MODEL_API_KEY:-}
+  ASF_ARTIFACT_DIR: /data/artifacts
+  # local = shared "artifacts" volume; s3 = S3-compatible object storage, so services can run on separate servers
+  ASF_STORAGE_BACKEND: ${ASF_STORAGE_BACKEND:-local}
+  ASF_S3_BUCKET: ${ASF_S3_BUCKET:-}
+  ASF_S3_PREFIX: ${ASF_S3_PREFIX:-}
+  ASF_S3_ENDPOINT_URL: ${ASF_S3_ENDPOINT_URL:-}
+  ASF_S3_REGION: ${ASF_S3_REGION:-}
+  ASF_S3_ACCESS_KEY_ID: ${ASF_S3_ACCESS_KEY_ID:-}
+  ASF_S3_SECRET_ACCESS_KEY: ${ASF_S3_SECRET_ACCESS_KEY:-}
+  ASF_SIGNUP_EMAIL_VERIFICATION: ${ASF_SIGNUP_EMAIL_VERIFICATION:-auto}
+  ASF_SIGNUP_PER_IP_PER_DAY: ${ASF_SIGNUP_PER_IP_PER_DAY:-5}
+  ASF_TRIAL_MAX_PROJECTS: ${ASF_TRIAL_MAX_PROJECTS:-3}
+  ASF_TRIAL_MAX_USERS: ${ASF_TRIAL_MAX_USERS:-5}
+  ASF_SMTP_HOST: ${ASF_SMTP_HOST:-}
+  ASF_SMTP_PORT: ${ASF_SMTP_PORT:-587}
+  ASF_SMTP_USERNAME: ${ASF_SMTP_USERNAME:-}
+  ASF_SMTP_PASSWORD: ${ASF_SMTP_PASSWORD:-}
+  ASF_SMTP_FROM: ${ASF_SMTP_FROM:-}
+  ASF_LOCAL_MODEL_URL: ${ASF_LOCAL_MODEL_URL:-http://ollama:11434}
+  # optional: a separate Ollama server per model role (each falls back to ASF_LOCAL_MODEL_URL)
+  ASF_LOCAL_MODEL_URL_CODE: ${ASF_LOCAL_MODEL_URL_CODE:-}
+  ASF_LOCAL_MODEL_URL_REVIEW: ${ASF_LOCAL_MODEL_URL_REVIEW:-}
+  ASF_LOCAL_MODEL_URL_GENERAL: ${ASF_LOCAL_MODEL_URL_GENERAL:-}
+  ASF_LOCAL_MODEL_THREADS: ${ASF_LOCAL_MODEL_THREADS:-4}
+  ASF_LOCAL_MODEL_THREADS_CODE: ${ASF_LOCAL_MODEL_THREADS_CODE:-0}
+  ASF_LOCAL_MODEL_THREADS_REVIEW: ${ASF_LOCAL_MODEL_THREADS_REVIEW:-0}
+  ASF_LOCAL_MODEL_THREADS_GENERAL: ${ASF_LOCAL_MODEL_THREADS_GENERAL:-0}
+  ASF_LOCAL_MODEL_CODE: ${ASF_LOCAL_MODEL_CODE:-qwen3-coder:30b}
+  ASF_LOCAL_MODEL_REVIEW: ${ASF_LOCAL_MODEL_REVIEW:-devstral-small-2:24b}
+  ASF_LOCAL_MODEL_GENERAL: ${ASF_LOCAL_MODEL_GENERAL:-qwen3:14b}
+  ASF_LOCAL_MODEL_CONTEXT: ${ASF_LOCAL_MODEL_CONTEXT:-16384}
+  ASF_LOCAL_FILE_BUDGET_CHARS: ${ASF_LOCAL_FILE_BUDGET_CHARS:-24000}
+  ASF_LOCAL_MODEL_ROLES: ${ASF_LOCAL_MODEL_ROLES:-code,review,general}
+  ASF_OPENAI_API_KEY: ${ASF_OPENAI_API_KEY:-}
+  ASF_OPENAI_MODEL: ${ASF_OPENAI_MODEL:-gpt-4.1}
+  ASF_DEEPSEEK_API_KEY: ${ASF_DEEPSEEK_API_KEY:-}
+
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "20m", max-file: "5" }
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: asf
+      POSTGRES_DB: asf
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U asf -d asf"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [asf]
+    logging: *logging
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    environment: { REDIS_PASSWORD: "${REDIS_PASSWORD}" }
+    networks: [asf]
+    logging: *logging
+
+  api:
+    image: ghcr.io/aadhim-lab/aadhi-platform-v2/api:${ASF_IMAGE_TAG:-feat-asf-platform}
+    restart: unless-stopped
+    environment: *asf-env
+    volumes: [artifacts:/data/artifacts]
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=asf-net
+      - traefik.http.routers.asf-api.rule=(Host(`intelliaadhi.io`) || Host(`www.intelliaadhi.io`)) && PathPrefix(`/api`)
+      - traefik.http.routers.asf-api.priority=100
+      - traefik.http.routers.asf-api.entrypoints=websecure
+      - traefik.http.routers.asf-api.tls.certresolver=letsencrypt
+      - traefik.http.services.asf-api.loadbalancer.server.port=8000
+
+  # Agent tasks (model calls, code generation, review, QA). Scale with --scale worker=N or run on other servers.
+  worker:
+    image: ghcr.io/aadhim-lab/aadhi-platform-v2/worker:${ASF_IMAGE_TAG:-feat-asf-platform}
+    restart: unless-stopped
+    environment:
+      <<: *asf-env
+      ASF_WORKER_ROLES: tasks
+    volumes: [artifacts:/data/artifacts]
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+
+  # Background jobs (GitHub publishing, screenshots, mobile builds, health checks), independent of agent load.
+  jobs:
+    image: ghcr.io/aadhim-lab/aadhi-platform-v2/worker:${ASF_IMAGE_TAG:-feat-asf-platform}
+    restart: unless-stopped
+    environment:
+      <<: *asf-env
+      ASF_WORKER_ROLES: jobs
+    volumes: [artifacts:/data/artifacts]
+    shm_size: "512m"
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+
+  web:
+    image: ghcr.io/aadhim-lab/aadhi-platform-v2/web:${ASF_IMAGE_TAG:-feat-asf-platform}
+    restart: unless-stopped
+    depends_on:
+      api: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=asf-net
+      - traefik.http.routers.asf-web.rule=Host(`intelliaadhi.io`) || Host(`www.intelliaadhi.io`)
+      - traefik.http.routers.asf-web.priority=10
+      - traefik.http.routers.asf-web.entrypoints=websecure
+      - traefik.http.routers.asf-web.tls.certresolver=letsencrypt
+      - traefik.http.services.asf-web.loadbalancer.server.port=3000
+
+  # Local open-weight models (CPU). Private to asf-net; separate from any other Ollama on the host.
+  ollama:
+    image: ollama/ollama:latest
+    restart: unless-stopped
+    environment:
+      OLLAMA_MAX_LOADED_MODELS: "1"
+      OLLAMA_NUM_PARALLEL: "1"
+      OLLAMA_KEEP_ALIVE: 30m
+      OLLAMA_LOAD_TIMEOUT: 15m  # loading a 30B model on capped CPUs can exceed the 5-minute default
+    volumes: [ollama:/root/.ollama]
+    mem_limit: ${ASF_OLLAMA_MEM:-24g}  # leaves room for api, workers and PostgreSQL on a 32 GB host
+    cpus: ${ASF_OLLAMA_CPUS:-4}
+    healthcheck:
+      test: ["CMD", "ollama", "list"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+    networks: [asf]
+    logging: *logging
+
+  ollama-pull:
+    image: ollama/ollama:latest
+    restart: "no"
+    environment:
+      OLLAMA_HOST: "ollama:11434"
+      MODELS: "${ASF_LOCAL_MODEL_CODE:-qwen3-coder:30b} ${ASF_LOCAL_MODEL_REVIEW:-devstral-small-2:24b} ${ASF_LOCAL_MODEL_GENERAL:-qwen3:14b}"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - for m in $${MODELS}; do echo "pull $$m"; ollama pull $$m || echo "FAILED $$m"; done; echo pulls done
+    depends_on:
+      ollama: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+
+  backup:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      PGHOST: postgres
+      PGUSER: asf
+      PGDATABASE: asf
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      RETENTION_DAYS: ${BACKUP_RETENTION_DAYS:-14}
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        while true; do
+          f=/backups/asf-$$(date +%Y%m%d-%H%M%S).dump
+          if pg_dump -Fc -f "$$f.part"; then mv "$$f.part" "$$f"; echo "backup ok $$f"; else rm -f "$$f.part"; echo "backup FAILED"; fi
+          find /backups -name 'asf-*.dump' -mtime +$$RETENTION_DAYS -delete
+          sleep 86400
+        done
+    volumes: [backups:/backups]
+    depends_on:
+      postgres: { condition: service_healthy }
+    networks: [asf]
+    logging: *logging
+
+networks:
+  asf:
+    name: asf-net
+
+volumes:
+  pgdata:
+  redisdata:
+  artifacts:
+  backups:
+  ollama:

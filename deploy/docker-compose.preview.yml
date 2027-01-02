@@ -1,0 +1,52 @@
+# ASF app previews: a separate Docker project ("asf-preview") next to the "asf" stack.
+# preview-runner builds and runs each preview in capped containers on its own internal network (no internet);
+# preview-gateway serves them at https://preview.intelliaadhi.io. No host ports are published.
+# The runner holds the Docker socket, so it is reachable only on the private asf-net network, and it acts only on
+# requests the platform has signed (checked with the platform's API). Remove with: docker compose down, then
+# docker rm -f $(docker ps -aq --filter label=asf.preview); docker network prune --filter label=asf.preview.
+x-logging: &logging
+  driver: json-file
+  options: { max-size: "10m", max-file: "3" }
+
+services:
+  preview-runner:
+    image: ghcr.io/aadhim-lab/aadhi-platform-v2/preview-runner:${ASF_IMAGE_TAG:-feat-asf-platform}
+    container_name: asf-preview-runner
+    restart: unless-stopped
+    environment:
+      ASF_PLATFORM_URL: http://api:8000
+      ASF_PREVIEW_BASE_IMAGE: ghcr.io/aadhim-lab/aadhi-platform-v2/preview-base:${ASF_IMAGE_TAG:-feat-asf-platform}
+      ASF_PREVIEW_GATEWAY_CONTAINER: asf-preview-gateway
+      ASF_PREVIEW_MAX_ACTIVE: ${ASF_PREVIEW_MAX_ACTIVE:-2}
+      ASF_PREVIEW_TTL_HOURS: "24"
+      ASF_PREVIEW_APP_MEM: 768m
+      ASF_PREVIEW_APP_CPUS: "1"
+      ASF_PREVIEW_BUILD_MEM: 2g
+      ASF_PREVIEW_BUILD_CPUS: "1.5"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+    mem_limit: 256m
+    cpus: 0.5
+    networks: [asf]
+    logging: *logging
+
+  preview-gateway:
+    image: ghcr.io/aadhim-lab/aadhi-platform-v2/preview-gateway:${ASF_IMAGE_TAG:-feat-asf-platform}
+    container_name: asf-preview-gateway
+    restart: unless-stopped
+    mem_limit: 128m
+    cpus: 0.5
+    networks: [asf]
+    logging: *logging
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=asf-net
+      - traefik.http.routers.asf-preview.rule=Host(`preview.intelliaadhi.io`)
+      - traefik.http.routers.asf-preview.entrypoints=websecure
+      - traefik.http.routers.asf-preview.tls.certresolver=letsencrypt
+      - traefik.http.services.asf-preview.loadbalancer.server.port=8080
+
+networks:
+  asf:
+    name: asf-net
+    external: true
