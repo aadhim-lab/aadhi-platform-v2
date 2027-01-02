@@ -116,8 +116,10 @@ def build_context(db: Session, project: Project, task: Task, include_files: bool
         if s.local_models_enabled:
             file_budget = min(file_budget, s.local_file_budget_chars)
         files = {k: v for k, v in storage.read_workspace(project.tenant_id, project.id).items() if k not in exclude}
+        # source code before documents and manifests, so a small context window is spent on the code
+        files = dict(sorted(files.items(), key=lambda kv: (_is_secondary(kv[0]), kv[0])))
         if focus:  # files in the same part of the repository first (e.g. mobile/ for the mobile app)
-            files = dict(sorted(files.items(), key=lambda kv: (not kv[0].startswith(focus), kv[0])))
+            files = dict(sorted(files.items(), key=lambda kv: (not kv[0].startswith(focus), _is_secondary(kv[0]), kv[0])))
         flagged = {str(d.get("file") or "").lstrip("./") for d in task.input_context.get("defects", [])} - {""}
         if flagged:  # correction steps see the flagged files first, then the files they import (their APIs)
             related = imported_files(files, flagged) - flagged
@@ -146,7 +148,10 @@ DOCS_SCHEMA = ('Respond with JSON: {"summary": string, "documents": [{"path": st
 REVIEW_SCHEMA = ('Respond with JSON: {"verdict": "approve" | "changes_requested", "summary": string, '
                  '"findings": [{"severity": "critical"|"high"|"medium"|"low", "file": string, "message": string, '
                  '"capability": string}]}. Request changes only for defects that violate acceptance criteria, correctness, '
-                 'security or maintainability; list minor suggestions as low severity.')
+                 'security or maintainability; list minor suggestions as low severity. You may see only part of the '
+                 'workspace: judge only code you can see, name the file and the exact problem, and never report a file as '
+                 'truncated or "needs verification". Something the requirement allows (an optional field, a feature it '
+                 'rules out) is not a defect. Critical and high are for broken behaviour, security holes or data loss.')
 QA_SCHEMA = ('Respond with JSON: {"summary": string, "files": [{"path": string, "content": string}], '
              '"criteria_map": [{"code": string, "test": string, "method": "automated"|"manual"}], '
              '"test_plan": string}. Put tests under tests/ (or the stack\'s conventional test folder).')
@@ -198,6 +203,11 @@ def record_usage(db: Session, project: Project, task: Task | None, model: str, t
     if task:
         task.cost_usd = round(task.cost_usd + cost, 6)
     db.commit()
+
+
+def _is_secondary(path: str) -> bool:
+    p = path.lower()
+    return p.startswith(("docs/", "k8s/", "ci/", ".github/")) or p.endswith((".md", ".txt"))
 
 
 def write_files(db: Session, project: Project, task: Task, files: list) -> list[str]:
@@ -598,10 +608,19 @@ def _correction(db: Session, project: Project, gate_task: Task, defects: list[di
     return True
 
 
+_SPECULATIVE = re.compile(r"needs? (further |to be )?verif|could not (be )?verif|cannot verify|unable to verify|is truncated|"
+                          r"file (was|is) truncated|not shown|may not be implemented|appears to be incomplete", re.I)
+
+
 def h_review(db: Session, project: Project, task: Task) -> dict:
     out = call_agent(db, project, task, f"{build_context(db, project, task, True, 220_000)}\n\nYou are the independent reviewer. "
                                         f"Evaluate the workspace against the acceptance criteria.\n{REVIEW_SCHEMA}", max_tokens=16000)
     findings = [f for f in out.get("findings", []) if isinstance(f, dict)]
+    for f in findings:
+        # A guess about code the reviewer could not see is not a defect: it is kept as a note, not a release blocker.
+        if f.get("severity") in ("critical", "high", "medium") and _SPECULATIVE.search(str(f.get("message", ""))):
+            f["severity"] = "low"
+            f["message"] = "Unverified: " + str(f.get("message", ""))
     flagged = {str(f.get("file") or "") for f in findings}
     stubs = [f for f in scanners.placeholder_scan(storage.read_workspace(project.tenant_id, project.id))
              if f["file"] not in flagged]

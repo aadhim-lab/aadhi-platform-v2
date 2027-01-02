@@ -88,7 +88,9 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
     else:
         if caps & {"database_development", "backend_development"}:
             add("T-DB", "Database schema & migrations", "develop", "database_development", MILESTONES[2],
-                "Implement the schema as versioned migrations with constraints, indexes and seed data.",
+                "Implement the schema as versioned SQL migrations under server/migrations/ (the server lives in "
+                "server/) with constraints and indexes, and the data access layer under server/src/. Seed only "
+                "reference data the app needs (for example lookup values); never sample people, accounts or records.",
                 "Migration files and data access layer", deps=["T-ARCH"])
             build_keys.append("T-DB")
         add("T-API", "Backend services & APIs", "develop", "backend_development", MILESTONES[2],
@@ -178,6 +180,10 @@ def build_task_specs(project: Project, analysis: dict) -> list[TaskSpec]:
         deps=["T-REVIEW"], permissions=["workspace:read"])
     add("T-OPS", "Containerisation, CI/CD & deployment manifests", "develop", "devops", MILESTONES[4],
         "Produce Dockerfiles, compose/Kubernetes manifests, CI pipeline, health checks and environment template. "
+        "The server lives in server/ (put its Dockerfile there); do not create a second copy of the server. Secrets "
+        "are never written as values: compose uses ${VAR:?VAR is required} from an untracked .env, Kubernetes uses a "
+        "Secret created outside the repository (only non-secret settings in a ConfigMap), and CI generates throwaway "
+        "values for its test database or reads the CI secret store. "
         "Mobile app builds are handled by the platform's own .github/workflows/asf-mobile.yml; do not write that file.",
         "Deployment manifests", deps=build_keys)
     add("T-DOCS", "Documentation & handover", "docs", "technical_writing", MILESTONES[4],

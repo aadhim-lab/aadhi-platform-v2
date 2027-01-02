@@ -364,3 +364,23 @@ def test_fake_passwords_in_tests_do_not_block_a_release_but_real_keys_do():
     assert sev[("tests/integration/auth.test.js", "hardcoded-password")] == "low"
     assert sev[("tests/integration/auth.test.js", "aws-access-key")] == "critical"
     assert sev[("server/config.js", "hardcoded-password")] == "high"
+
+
+def test_literal_secrets_in_deployment_config_are_found_but_substitutions_are_not():
+    from app.services import scanners
+
+    found = scanners.secret_scan({
+        "docker-compose.yml": "services:\n  api:\n    environment:\n      JWT_SECRET: devsecret123\n"
+                              "      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD is required}\n      - API_TOKEN=${API_TOKEN}\n",
+        "k8s/configmap.yaml": "data:\n  DB_PASSWORD: postgres123\n  LOG_LEVEL: info\n",
+        "k8s/deploy.yaml": "env:\n  - name: JWT_SECRET\n    valueFrom:\n      secretKeyRef:\n        name: app\n"})
+    hits = sorted((f["file"], f["line"]) for f in found if f["rule"] == "config-secret-value")
+    assert hits == [("docker-compose.yml", 4), ("k8s/configmap.yaml", 2)]
+
+
+def test_review_guesses_about_unseen_code_do_not_block_a_release():
+    from app.services import runtime
+
+    assert runtime._SPECULATIVE.search("Authentication middleware implementation needs verification")
+    assert runtime._SPECULATIVE.search("the file is truncated and doesn't show the complete validation logic")
+    assert not runtime._SPECULATIVE.search("JWT secret is hardcoded in docker-compose.yml")

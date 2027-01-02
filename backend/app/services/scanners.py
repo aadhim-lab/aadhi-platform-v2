@@ -49,11 +49,31 @@ SAST_RULES = [
 ]
 
 
+# Deployment config (compose, Kubernetes, CI, Dockerfiles, .env) that sets a secret to a literal value instead of
+# ${VAR} substitution or a secret store reference.
+_CONFIG_SECRET = re.compile(r"""^\s*-?\s*["']?[A-Z0-9_]*(SECRET|PASSWORD|PASSWD|TOKEN|API_KEY|PRIVATE_KEY)[A-Z0-9_]*["']?\s*[:=]\s*"""
+                            r"""["']?(?!\$\{|\$\(|\$[A-Z_]|<|changeme|change-me|example|your|secretKeyRef|\s*$)"""
+                            r"""[^\s'"#]{6,}""")
+
+
+def _is_deploy_config(path: str) -> bool:
+    p = path.lower()
+    name = p.rsplit("/", 1)[-1]
+    return p.endswith((".yml", ".yaml")) or name in (".env", "dockerfile") or name.startswith("dockerfile.")
+
+
 def secret_scan(files: dict[str, str]) -> list[dict]:
     out = []
     for path, content in files.items():
         if path.endswith((".example", ".sample", ".md")):
             continue
+        if _is_deploy_config(path) and not _is_test_path(path):
+            for i, line in enumerate(content.splitlines(), 1):
+                if _CONFIG_SECRET.search(line):
+                    out.append({"scanner": "secrets", "rule": "config-secret-value", "severity": "high", "file": path,
+                                "line": i, "message": "A secret is set to a literal value in deployment config; use "
+                                                      "${VAR:?VAR is required} from an untracked .env or the platform's "
+                                                      "secret store"})
         for i, line in enumerate(content.splitlines(), 1):
             for rule, pat, sev in SECRET_RULES:
                 if pat.search(line):
